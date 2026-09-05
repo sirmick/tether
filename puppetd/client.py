@@ -48,6 +48,16 @@ def status():
     return _req("GET", "/status")
 
 
+def pin(tabid: str | None = None):
+    """Claim one tab for this session, or release with None.
+
+    Worth doing at the start of any long run: with several tabs open the daemon has to
+    guess which one you mean, and a guess that changes mid-run reads the wrong page.
+    """
+    from urllib.parse import quote
+    return _req("GET", f"/pin?tab={quote(tabid or '')}")
+
+
 def history_last():
     return _req("GET", "/history/last")
 

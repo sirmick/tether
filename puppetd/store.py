@@ -21,6 +21,19 @@ from pathlib import Path
 # A browser is considered "connected" if it has polled/captured within this window.
 LIVENESS_WINDOW = 35.0
 
+# How long the tab that is CURRENTLY being driven keeps the session after its heartbeat
+# lapses. A navigation unloads the page, so the driven tab stops polling for a few seconds
+# — and without this the session was handed to whichever OTHER tab the human last looked
+# at, so every subsequent read returned the wrong page. That failure silently killed
+# 5 of 6 searches in a real run with four tabs open. Commands simply wait here instead;
+# the blocked caller already has its own timeout.
+SESSION_GRACE = 25.0
+
+# A tab counts as "live right now" (vs merely inside LIVENESS_WINDOW) if it has been heard
+# from this recently. Reported separately so a caller can tell a real second tab from a
+# stale id still ageing out of the 35s window.
+FRESH_WINDOW = 10.0
+
 
 class Store:
     def __init__(self, root: Path):
@@ -36,7 +49,8 @@ class Store:
         self._history: list[dict] = self._load_index()
         self._last_seen: float = 0.0           # last time any browser talked to us
         self._status: dict = {}                # last known {url, tab, title}
-        self._tabs: dict[str, dict] = {}       # tabid -> {visible_ts, last_seen, url}
+        self._tabs: dict[str, dict] = {}       # tabid -> {visible_ts, last_seen, url, last_cmd}
+        self._pinned: str | None = None        # tab explicitly claimed by a caller
 
     # ----------------------------------------------------------------- history
     def _load_index(self) -> list[dict]:
@@ -96,7 +110,7 @@ class Store:
     def _note_tab(self, tabid, visible, url, now):
         t = self._tabs.get(tabid)
         if t is None:
-            t = {"visible_ts": 0.0, "last_seen": 0.0, "url": None}
+            t = {"visible_ts": 0.0, "last_seen": 0.0, "url": None, "last_cmd": 0.0}
             self._tabs[tabid] = t
         t["last_seen"] = now
         if url:
@@ -107,10 +121,36 @@ class Store:
     def _active_tab(self, now):
         """The single tab that should receive commands.
 
-        One live tab → it's active (works even if the browser is backgrounded,
-        which it usually is while the AI drives). Several → the one most recently
-        in the foreground. Old-code pollers send no tab id, so they never qualify.
+        Order of precedence:
+          1. an explicitly pinned tab, while it is live or inside SESSION_GRACE;
+          2. the tab currently being driven — the one that most recently ran a command —
+             on the same terms. This is what stops a navigation (which unloads the page
+             and briefly stops its heartbeat) from handing the session to another tab;
+          3. one live tab → it, even if the browser is backgrounded;
+          4. several → the one most recently in the foreground.
+
+        Returning a tab that is inside its grace but not currently polling is deliberate:
+        commands queue until it re-attaches rather than executing against the wrong page.
+        Old-code pollers send no tab id, so they never qualify.
         """
+        def usable(tid):
+            t = self._tabs.get(tid)
+            if not t:
+                return False
+            age = now - t["last_seen"]
+            if age < LIVENESS_WINDOW:
+                return True
+            # inside the grace window, and it was genuinely the one being driven
+            return t["last_cmd"] > 0 and (now - t["last_cmd"]) < SESSION_GRACE
+
+        if self._pinned and usable(self._pinned):
+            return self._pinned
+
+        driven = max((t["last_cmd"], tid) for tid, t in self._tabs.items())[1] \
+            if self._tabs else None
+        if driven and self._tabs[driven]["last_cmd"] > 0 and usable(driven):
+            return driven
+
         live = {tid: t for tid, t in self._tabs.items()
                 if now - t["last_seen"] < LIVENESS_WINDOW}
         if not live:
@@ -120,23 +160,78 @@ class Store:
         visible = {tid: t for tid, t in live.items() if t["visible_ts"] > 0} or live
         return max(visible.items(), key=lambda kv: kv[1]["visible_ts"])[0]
 
+    # ------------------------------------------------------------------ pinning
+    def pin(self, tabid: str | None) -> dict:
+        """Claim one tab for this session (or clear the claim with None).
+
+        With several tabs open the daemon otherwise has to guess which one the caller
+        means; a long crawl should pin the tab it is driving and stop guessing.
+        """
+        with self._cond:
+            self._pinned = tabid or None
+            self._cond.notify_all()
+            return {"pinned": self._pinned,
+                    "known": self._pinned in self._tabs if self._pinned else None}
+
     # --------------------------------------------------------------- liveness
-    def status(self) -> dict:
+    def status(self, match_globs: list[str] | None = None) -> dict:
+        """Liveness plus enough detail to diagnose the usual failures without guessing.
+
+        `tabs` counts everything inside LIVENESS_WINDOW, which includes stale ids still
+        ageing out — so a caller polling this to "wait for one tab" sees phantom tabs for
+        up to 35s. `tabs_fresh` counts only tabs heard from in the last FRESH_WINDOW,
+        which is what you actually want. `tab_detail` makes the difference visible.
+
+        When nothing is connected, `hint` says whether the last known URL was outside the
+        userscript's @match list — an unscoped domain is otherwise indistinguishable from
+        a dead browser, and that costs real diagnosis time.
+        """
         with self._cond:
             now = time.time()
             active = self._active_tab(now)
             connected = self._last_seen > 0 and (now - self._last_seen) < LIVENESS_WINDOW
-            url = self._tabs[active]["url"] if active else self._status.get("url")
-            return {
+            url = self._tabs[active]["url"] if active in self._tabs else self._status.get("url")
+            detail = [
+                {"tab": tid,
+                 "url": t["url"],
+                 "age": round(now - t["last_seen"], 1),
+                 "fresh": (now - t["last_seen"]) < FRESH_WINDOW,
+                 "driving": t["last_cmd"] > 0 and (now - t["last_cmd"]) < SESSION_GRACE}
+                for tid, t in sorted(self._tabs.items(),
+                                     key=lambda kv: -kv[1]["last_seen"])
+                if now - t["last_seen"] < LIVENESS_WINDOW
+            ]
+            out = {
                 "connected": connected,
                 "url": url,
                 "active_tab": active,
-                "tabs": sum(1 for t in self._tabs.values()
-                            if now - t["last_seen"] < LIVENESS_WINDOW),
+                "pinned": self._pinned,
+                "tabs": len(detail),
+                "tabs_fresh": sum(1 for d in detail if d["fresh"]),
+                "tab_detail": detail,
                 "captures": len(self._history),
                 "pending": len(self._queue) + len(self._inflight),
                 "last_seen": self._last_seen,
             }
+            if not detail:
+                hint = self._scope_hint(self._status.get("url"), match_globs)
+                if hint:
+                    out["hint"] = hint
+            return out
+
+    @staticmethod
+    def _scope_hint(url: str | None, match_globs: list[str] | None) -> str | None:
+        """'No tab' on a domain the userscript does not @match looks exactly like a dead
+        browser. It isn't — the script simply never injected. Say so."""
+        if not url or not match_globs:
+            return None
+        import fnmatch
+        if any(fnmatch.fnmatch(url, g) for g in match_globs):
+            return None
+        host = url.split("/")[2] if "://" in url else url
+        return (f"no tab connected, and the last known URL ({host}) is not in the "
+                f"userscript @match list — the script never injected there. Add the "
+                f"domain to ~/.puppet/config.json 'match' and force-update the script.")
 
     # ----------------------------------------------------------- command flow
     def enqueue(self, code: str, timeout: float) -> dict:
@@ -176,6 +271,7 @@ class Store:
                 if self._queue and tabid is not None and tabid == self._active_tab(now):
                     cmd = self._queue.pop(0)
                     self._inflight[cmd["id"]] = cmd
+                    self._tabs[tabid]["last_cmd"] = now   # this tab now owns the session
                     return cmd
                 remaining = deadline - now
                 if remaining <= 0:

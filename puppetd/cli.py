@@ -21,6 +21,9 @@ HELP = """puppet — drive a logged-in browser tab from the CLI
   puppet daemon [--host H] [--port P]   start the daemon (run this first)
   puppet init                           create config + secret without serving
   puppet status                         is a tab connected? what URL?
+  puppet pin [tabid|--release]          claim one tab for this session (see status
+                                        -> tab_detail for ids). Recommended before a
+                                        long run when several tabs are open.
   puppet userscript [--daemon URL]      print the .user.js to install in Firefox
 
   puppet js '<code>'                    eval JS in the active tab, return JSON
@@ -209,6 +212,15 @@ def main(argv=None):
             cmd_userscript(rest)
         elif cmd == "status":
             out(client.status())
+        elif cmd == "pin":
+            # `puppet pin`            -> pin whichever tab is active now
+            # `puppet pin <tabid>`    -> pin that tab
+            # `puppet pin --release`  -> clear
+            if rest and rest[0] in ("--release", "-r", "none"):
+                out(client.pin(None))
+            else:
+                tid = rest[0] if rest else (client.status() or {}).get("active_tab")
+                out(client.pin(tid))
         elif cmd == "js":
             cmd_js(rest)
         elif cmd == "click":

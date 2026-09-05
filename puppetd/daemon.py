@@ -97,6 +97,7 @@ def make_handler(store: Store, secret: str):
             self._trace()
             u = urlparse(self.path)
             path = u.path
+            qs = parse_qs(u.query)
             # Serve the installable userscript without auth (it has no secret to
             # send yet) — this is how the browser installs/auto-updates it.
             if path == "/puppet.user.js":
@@ -123,8 +124,17 @@ def make_handler(store: Store, secret: str):
                     self.headers.get("X-Puppet-Url"),
                 )
                 self._send(200 if cmd else 204, cmd)
+            elif path == "/pin":
+                # ?tab=<id> to claim, ?tab= (empty) or absent to release
+                tabid = (qs.get("tab") or [""])[0].strip() or None
+                return self._send(200, store.pin(tabid))
             elif path == "/status":
-                self._send(200, store.status())
+                # Pass the @match globs so status() can tell "no tab" apart from
+                # "navigated somewhere the userscript does not cover".
+                from . import config as _cfg
+                m = _cfg.load().get("match")
+                globs = [m] if isinstance(m, str) else (m or None)
+                self._send(200, store.status(globs))
             elif path == "/history/last":
                 self._send(200, store.history_last())
             elif path == "/history/list":
