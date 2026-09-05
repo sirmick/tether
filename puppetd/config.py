@@ -1,0 +1,64 @@
+"""Config + on-disk home for puppet.
+
+Everything lives under ``$PUPPET_HOME`` (default ``~/.puppet``) because puppet is a
+general-purpose tool, not tied to any one project:
+
+    ~/.puppet/
+      config.json        # {host, port, secret}
+      history/
+        index.json       # capture timeline
+        cap-NNNN.html    # captured page HTML
+      out/               # large `puppet js` results written to file
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+from pathlib import Path
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8787
+
+
+def root() -> Path:
+    return Path(os.environ.get("PUPPET_HOME", str(Path.home() / ".puppet")))
+
+
+def config_path() -> Path:
+    return root() / "config.json"
+
+
+def load() -> dict:
+    """Read config from disk, or return {} if it doesn't exist yet."""
+    p = config_path()
+    if p.exists():
+        return json.loads(p.read_text())
+    return {}
+
+
+def save(cfg: dict) -> None:
+    root().mkdir(parents=True, exist_ok=True)
+    config_path().write_text(json.dumps(cfg, indent=2) + "\n")
+
+
+def ensure() -> dict:
+    """Load config, generating a secret + defaults on first use."""
+    cfg = load()
+    cfg.setdefault("host", DEFAULT_HOST)
+    cfg.setdefault("port", DEFAULT_PORT)
+    if not cfg.get("secret"):
+        cfg["secret"] = secrets.token_hex(16)
+    save(cfg)
+    return cfg
+
+
+def require() -> dict:
+    """Load config for a client call, erroring if the daemon was never initialized."""
+    cfg = load()
+    if not cfg.get("secret"):
+        raise RuntimeError(
+            "puppet not initialized — run `puppet init` (or `puppet daemon`) first."
+        )
+    return cfg

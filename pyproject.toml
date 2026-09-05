@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "puppet-cli"
+version = "0.1.0"
+description = "Drive a real, human-logged-in browser tab synchronously from a CLI — no webdriver/CDP fingerprint."
+requires-python = ">=3.10"
+dependencies = []  # daemon + CLI are stdlib-only
+
+[project.optional-dependencies]
+dev = ["playwright>=1.40"]
+
+[project.scripts]
+puppet = "puppetd.cli:main"
+
+[tool.setuptools]
+packages = ["puppetd"]

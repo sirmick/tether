@@ -1,0 +1,81 @@
+# puppet
+
+Drive a **real, human-logged-in browser tab** synchronously from a CLI —
+Selenium-for-the-hands, but with no webdriver / Marionette / CDP fingerprint.
+Because the tab is a genuine human session, anti-bot defenses (DataDome et al.)
+see a human, and the human and AI share the tab: the human handles gated steps
+(logins, CAPTCHAs), the AI does the grinding.
+
+The AI **is** the loop — it runs `puppet` commands turn by turn and reads the
+output, exactly like any other shell tool. See [PUPPET.md](./PUPPET.md) for the
+full design.
+
+## Architecture
+
+```
+  puppet CLI  ──HTTP──▶  daemon (host)  ◀──HTTP──  userscript (browser tab)
+  (the AI)               history + queue           captures pages, evals JS
+```
+
+- **Userscript** (`userscript/core.js`) — captures `outerHTML`+URL on every load
+  and SPA route change; long-polls the daemon for JS to `eval`.
+- **Daemon** (`puppetd/`, stdlib-only) — holds the capture timeline and command
+  queue; bridges blocking CLI calls to the polling userscript.
+- **CLI** (`puppet`) — each call is one blocking request to the daemon.
+
+## Quick start
+
+```bash
+# 1. start the daemon (generates ~/.puppet/config.json with a shared secret)
+./bin/puppet daemon                       # or: pip install -e . && puppet daemon
+
+# 2. install the userscript in Firefox (Violentmonkey/Tampermonkey)
+./bin/puppet userscript > puppet.user.js  # secret is baked in; open it in the GM dashboard
+
+# 3. open the target site in that Firefox, then drive it:
+./bin/puppet status
+./bin/puppet js 'return location.href'
+./bin/puppet js 'return await fetch("/api/...").then(r=>r.json())'   # the real prize
+./bin/puppet history last
+```
+
+## Command surface
+
+| command | meaning |
+|---|---|
+| `puppet js '<code>'` | eval in the active tab, `await` promises, return JSON (the only real verb) |
+| `puppet history last \| list \| get <id>` | the capture timeline (big HTML → file) |
+| `puppet click/goto/fill/wait` | sugar over `js` |
+| `puppet status` | is a tab connected, what URL |
+| `puppet daemon \| init \| userscript` | lifecycle |
+
+**Locked semantics:** reads return through `js`; navigations are observed through
+the *next capture* (a click that navigates destroys the userscript mid-call, so
+you act, then `history last` to see where you landed). `js` supports `await` and
+times out with a clear error — it never hangs. Big payloads → file path.
+
+## Security
+
+The daemon runs arbitrary JS in a logged-in browser, so: it binds to one
+interface (default `127.0.0.1`), requires the `X-Puppet-Secret` header on every
+request, and the userscript is domain-scoped via `@match`. Captured HTML carries
+session PII — it stays under `~/.puppet/`. For a LAN browser, set `host` in
+`~/.puppet/config.json` to the daemon's LAN IP (never the public interface).
+
+## Development
+
+Fully autonomous, headless dev loop — no real browser, no real target needed:
+
+```bash
+pip install playwright && playwright install firefox
+python dev/harness.py     # headless Firefox + local fixtures, asserts full round-trips
+python tests/test_smoke.py  # browserless daemon/store/client tests
+```
+
+`dev/harness.py` injects `core.js` with Playwright's `add_init_script` (the same
+hook GM provides) and points it at `dev/fixtures/` — which fake a `pushState` SPA
+route change and delayed async content. The only dev/prod difference is a ~5-line
+transport shim (`fetch` vs `GM_xmlhttpRequest`), selected by `typeof GM_xmlhttpRequest`.
+
+The one human-in-the-loop moment is once, at the end: install the userscript in
+real Firefox and confirm an end-to-end hit on the real target passes its bot wall.

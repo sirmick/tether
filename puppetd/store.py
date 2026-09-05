@@ -1,0 +1,192 @@
+"""The daemon's state: a capture history timeline + a command queue.
+
+This is the rendezvous between two blocking clients:
+
+  - the CLI calls ``enqueue()`` and blocks until the browser posts a result
+    (or it times out — it never hangs forever);
+  - the userscript calls ``poll()`` (long-poll) to pick up the next command,
+    runs it, and calls ``put_result()``.
+
+A single ``threading.Condition`` coordinates both sides.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from pathlib import Path
+
+# A browser is considered "connected" if it has polled/captured within this window.
+LIVENESS_WINDOW = 35.0
+
+
+class Store:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.hist_dir = self.root / "history"
+        self.hist_dir.mkdir(parents=True, exist_ok=True)
+        self.index_path = self.hist_dir / "index.json"
+
+        self._cond = threading.Condition()
+        self._queue: list[dict] = []        # commands waiting for userscript pickup
+        self._inflight: dict[str, dict] = {}  # id -> command picked up, awaiting result
+        self._results: dict[str, dict] = {}   # id -> result posted by browser
+        self._history: list[dict] = self._load_index()
+        self._last_seen: float = 0.0           # last time any browser talked to us
+        self._status: dict = {}                # last known {url, tab, title}
+        self._tabs: dict[str, dict] = {}       # tabid -> {visible_ts, last_seen, url}
+
+    # ----------------------------------------------------------------- history
+    def _load_index(self) -> list[dict]:
+        if self.index_path.exists():
+            try:
+                return json.loads(self.index_path.read_text())
+            except Exception:
+                return []
+        return []
+
+    def _save_index(self) -> None:
+        self.index_path.write_text(json.dumps(self._history, indent=2))
+
+    def add_capture(self, url, ts, tab, html, title=None, tabid=None, visible=False):
+        with self._cond:
+            now = time.time()
+            if tabid:
+                self._note_tab(tabid, visible, url, now)
+                active = self._active_tab(now)
+                if active is not None and tabid != active:
+                    self._last_seen = now
+                    return None  # ignore captures from non-active tabs
+            cid = len(self._history) + 1
+            fname = f"cap-{cid:04d}.html"
+            (self.hist_dir / fname).write_text(html or "", encoding="utf-8")
+            entry = {
+                "id": cid,
+                "url": url,
+                "ts": ts,
+                "tab": tab,
+                "title": title,
+                "file": str(self.hist_dir / fname),
+                "bytes": len(html or ""),
+            }
+            self._history.append(entry)
+            self._save_index()
+            self._status = {"url": url, "tab": tab, "title": title, "ts": ts}
+            self._last_seen = time.time()
+            return entry
+
+    def history_last(self) -> dict | None:
+        with self._cond:
+            return dict(self._history[-1]) if self._history else None
+
+    def history_list(self, limit: int = 50) -> list[dict]:
+        with self._cond:
+            return [dict(e) for e in self._history[-limit:]]
+
+    def history_get(self, cid: int) -> dict | None:
+        with self._cond:
+            for e in self._history:
+                if e["id"] == cid:
+                    return dict(e)
+            return None
+
+    # ------------------------------------------------------------- tab tracking
+    def _note_tab(self, tabid, visible, url, now):
+        t = self._tabs.get(tabid)
+        if t is None:
+            t = {"visible_ts": 0.0, "last_seen": 0.0, "url": None}
+            self._tabs[tabid] = t
+        t["last_seen"] = now
+        if url:
+            t["url"] = url
+        if visible:
+            t["visible_ts"] = now
+
+    def _active_tab(self, now):
+        """The single tab that should receive commands.
+
+        One live tab → it's active (works even if the browser is backgrounded,
+        which it usually is while the AI drives). Several → the one most recently
+        in the foreground. Old-code pollers send no tab id, so they never qualify.
+        """
+        live = {tid: t for tid, t in self._tabs.items()
+                if now - t["last_seen"] < LIVENESS_WINDOW}
+        if not live:
+            return None
+        if len(live) == 1:
+            return next(iter(live))
+        visible = {tid: t for tid, t in live.items() if t["visible_ts"] > 0} or live
+        return max(visible.items(), key=lambda kv: kv[1]["visible_ts"])[0]
+
+    # --------------------------------------------------------------- liveness
+    def status(self) -> dict:
+        with self._cond:
+            now = time.time()
+            active = self._active_tab(now)
+            connected = self._last_seen > 0 and (now - self._last_seen) < LIVENESS_WINDOW
+            url = self._tabs[active]["url"] if active else self._status.get("url")
+            return {
+                "connected": connected,
+                "url": url,
+                "active_tab": active,
+                "tabs": sum(1 for t in self._tabs.values()
+                            if now - t["last_seen"] < LIVENESS_WINDOW),
+                "captures": len(self._history),
+                "pending": len(self._queue) + len(self._inflight),
+                "last_seen": self._last_seen,
+            }
+
+    # ----------------------------------------------------------- command flow
+    def enqueue(self, code: str, timeout: float) -> dict:
+        """CLI side: queue code for the browser and block for the result."""
+        cid = uuid.uuid4().hex
+        with self._cond:
+            self._queue.append({"id": cid, "code": code})
+            self._cond.notify_all()
+            deadline = time.time() + timeout
+            while cid not in self._results:
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    # Give up; drop the command if still queued/in-flight.
+                    self._queue = [c for c in self._queue if c["id"] != cid]
+                    self._inflight.pop(cid, None)
+                    return {
+                        "ok": False,
+                        "error": "timeout: no puppet tab responding",
+                    }
+                self._cond.wait(remaining)
+            return self._results.pop(cid)
+
+    def poll(self, timeout, tabid=None, visible=False, url=None) -> dict | None:
+        """Userscript side: long-poll for the next command (or None on timeout).
+
+        Only the active tab is handed commands; every other poller (background
+        tabs, lingering old-code instances) parks here and gets nothing.
+        """
+        with self._cond:
+            now = time.time()
+            self._last_seen = now
+            if tabid:
+                self._note_tab(tabid, visible, url, now)
+            deadline = now + timeout
+            while True:
+                now = time.time()
+                if self._queue and tabid is not None and tabid == self._active_tab(now):
+                    cmd = self._queue.pop(0)
+                    self._inflight[cmd["id"]] = cmd
+                    return cmd
+                remaining = deadline - now
+                if remaining <= 0:
+                    return None
+                # Wake at least every second to re-evaluate which tab is active.
+                self._cond.wait(min(remaining, 1.0))
+
+    def put_result(self, cid: str, result: dict) -> None:
+        """Userscript side: deliver a command's result, waking the blocked CLI."""
+        with self._cond:
+            self._inflight.pop(cid, None)
+            self._results[cid] = result
+            self._last_seen = time.time()
+            self._cond.notify_all()

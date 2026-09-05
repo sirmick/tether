@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Puppet Fixture</title></head>
+<body>
+  <h1 id="title">home</h1>
+  <button id="nav">go to /page2</button>
+  <button id="load">load async</button>
+  <div id="content"></div>
+  <script>
+    // Fake the hard parts puppet must handle:
+    //  - a pushState SPA route change (URL changes, no reload)
+    //  - content that lands asynchronously after a click
+    document.getElementById('nav').onclick = function () {
+      history.pushState({}, '', '/page2');
+      document.getElementById('title').textContent = 'page2';
+    };
+    document.getElementById('load').onclick = function () {
+      setTimeout(function () {
+        var d = document.createElement('div');
+        d.id = 'async-result';
+        d.textContent = 'loaded';
+        document.getElementById('content').appendChild(d);
+      }, 500);
+    };
+  </script>
+</body>
+</html>
