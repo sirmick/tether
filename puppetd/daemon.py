@@ -20,6 +20,11 @@ CLI side:
   GET  /history/get?id=N
   GET  /feed/index      the feed manifest (JSON lines)
   GET  /feed/recent?n=N
+  GET  /events?since=ID&n=N&kind=a,b   the event log (clients, commands, captures,
+                        feed, pins, auth failures); `since` is a cursor for tailing
+
+Callers may name themselves with ``X-Puppet-Client`` (cli, ui, mcp, ...) so the event
+log shows who issued each command.
 
 Install:
   GET  /?k=SECRET                 status + install/update page (live: tabs, script
@@ -39,6 +44,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -72,7 +79,7 @@ def make_handler(store: Store, secret: str, feed: Feed):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Headers",
                              "Content-Type, X-Puppet-Secret, X-Puppet-Tab, X-Puppet-Ver, "
-                             "X-Puppet-Visible, X-Puppet-Url")
+                             "X-Puppet-Visible, X-Puppet-Url, X-Puppet-Client")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
         def _raw(self, code: int, body: bytes, ctype: str):
@@ -100,6 +107,9 @@ def make_handler(store: Store, secret: str, feed: Feed):
             if got is None and qs is not None:
                 got = (qs.get("k") or [None])[0]
             if not _cfg.secret_ok({"secret": secret}, got):
+                store.events.emit("auth.fail", path=urlparse(self.path).path,
+                                  remote=self.client_address[0],
+                                  why="missing" if got is None else "wrong secret")
                 if TRACE:
                     print(f"[puppet] 401 {self.command} {urlparse(self.path).path} "
                           f"secret={'<missing>' if got is None else '<wrong>'}",
@@ -165,6 +175,8 @@ def make_handler(store: Store, secret: str, feed: Feed):
             qs = parse_qs(u.query)
             c = _cfg.load()
 
+            if path == "/favicon.ico":  # browsers ask unprompted; not an auth failure
+                return self._send(204)
             # Install routes: authenticated by ?k= since a browser follows a plain link.
             if path in (_us.SCRIPT_PATH, "/", "/index.html"):
                 if not self._auth(qs):
@@ -231,6 +243,15 @@ def make_handler(store: Store, secret: str, feed: Feed):
                 self._send(200, store.history_get(cid))
             elif path == "/feed/index":
                 self._raw(200, feed.index_bytes(), "application/x-ndjson")
+            elif path == "/events":
+                def num(k, d):
+                    try:
+                        return int(qs.get(k, [d])[0])
+                    except ValueError:
+                        return d
+                kinds = [k for k in (qs.get("kind", [""])[0]).split(",") if k] or None
+                self._send(200, {"events": store.events.since(num("since", 0), num("n", 200), kinds),
+                                 "last": store.events.last_id()})
             elif path == "/feed/recent":
                 try:
                     n = int(qs.get("n", ["20"])[0])
@@ -254,7 +275,8 @@ def make_handler(store: Store, secret: str, feed: Feed):
             if path == "/js":
                 code = body.get("code", "")
                 timeout = float(body.get("timeout", 30))
-                self._send(200, store.enqueue(code, timeout))
+                self._send(200, store.enqueue(code, timeout,
+                                              by=self.headers.get("X-Puppet-Client")))
             elif path == "/capture":
                 if not self._control_ok(_cfg.load()):
                     return
@@ -275,6 +297,10 @@ def make_handler(store: Store, secret: str, feed: Feed):
             elif path == "/feed":
                 res = feed.save(body)
                 code = 400 if res.get("status") == "error" else 200
+                store.events.emit(f"feed.{res.get('status')}", tab=self.headers.get("X-Puppet-Tab"),
+                                  site=res.get("site"), url=body.get("url"),
+                                  trigger=body.get("trigger"), bytes=res.get("bytes"),
+                                  againIn=res.get("againIn"), file=res.get("file"))
                 if res.get("status") == "saved":
                     print(f"[feed] saved  {res['site']}  {res['bytes']/1000:.0f} KB -> "
                           f"{res['storedBytes']/1000:.0f} KB  {str(body.get('url'))[:70]}",
@@ -297,5 +323,12 @@ def serve(host: str, port: int, store: Store, secret: str, feed: Feed | None = N
     feed = feed or make_feed(_cfg.load())
     httpd = ThreadingHTTPServer((host, port), make_handler(store, secret, feed))
     httpd.daemon_threads = True
+
+    def reaper():
+        while True:
+            time.sleep(5)
+            store.reap()
+    threading.Thread(target=reaper, daemon=True).start()
+    store.events.emit("daemon.start", host=host, port=port, feed=str(feed.root))
     httpd.serve_forever()
     return httpd

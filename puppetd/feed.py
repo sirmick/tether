@@ -171,7 +171,7 @@ class Feed:
                 where = url
             key = f"{where}|{text_hash or sha}"
             if key in seen and not manual:
-                return {"status": "duplicate", "of": seen[key].get("file")}
+                return {"status": "duplicate", "site": site, "of": seen[key].get("file")}
 
             # Text-hash dedupe alone is not enough: a relative timestamp ("listed
             # 2 hours ago") or a notification count shifts innerText, so revisiting
@@ -195,7 +195,7 @@ class Feed:
                 except Exception:
                     age = window + 1
                 if age < window:
-                    return {"status": "too-soon", "againIn": int(window - age)}
+                    return {"status": "too-soon", "site": site, "againIn": int(window - age)}
 
             # Second-granularity timestamps collide when two pages settle together,
             # and the later write would silently clobber the earlier capture.

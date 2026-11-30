@@ -250,6 +250,39 @@ def test_clients_report_their_version():
     assert client.status()["active_tab"] is None
 
 
+def test_event_log_tells_the_story():
+    store = _start()
+    from puppetd import client
+
+    stop = threading.Event()
+    store.note_client("testtab", "http://example.test/", "0.2.1", True)
+    threading.Thread(target=_fake_browser, args=(store, {}, stop), daemon=True).start()
+    client.js("return 1")
+    stop.set()
+    time.sleep(0.6)
+    client.js("return 2", timeout=1)  # nobody polling any more -> timeout
+    client.pin("testtab")
+    with store._cond:
+        store._clients["testtab"]["last_seen"] -= 120
+    store.reap()
+
+    kinds = [e["kind"] for e in client.events()["events"]]
+    for k in ["daemon.start", "client.connect", "cmd.queued", "cmd.done", "cmd.timeout",
+              "pin", "client.gone", "pin.stale"]:
+        assert k in kinds, (k, kinds)
+    done = next(e for e in client.events()["events"] if e["kind"] == "cmd.done")
+    assert done["by"] == "cli" and done["tab"] == "testtab" and done["ok"], done
+    assert client.events(kinds="cmd.t")["events"][0]["kind"] == "cmd.timeout"
+    last = client.events()["last"]
+    assert client.events(since=last)["events"] == []
+
+
+def test_late_result_is_not_kept():
+    store = _start()
+    store.put_result("nobody-waiting", {"ok": True, "value": 1})
+    assert "nobody-waiting" not in store._results
+
+
 def _main():
     failures = 0
     for name, fn in list(globals().items()):

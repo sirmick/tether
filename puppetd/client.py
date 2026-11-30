@@ -26,6 +26,7 @@ def _req(method: str, path: str, payload=None, timeout: float = 35):
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("X-Puppet-Secret", cfg["secret"])
+    req.add_header("X-Puppet-Client", "cli")
     if data is not None:
         req.add_header("Content-Type", "application/json")
     try:
@@ -74,3 +75,8 @@ def history_get(cid: int):
 def feed_recent(n: int = 20):
     r = _req("GET", f"/feed/recent?n={int(n)}")
     return (r or {}).get("captures", [])
+
+
+def events(since: int = 0, n: int = 200, kinds: str = ""):
+    from urllib.parse import quote
+    return _req("GET", f"/events?since={int(since)}&n={int(n)}&kind={quote(kinds)}")

@@ -41,6 +41,8 @@ HELP = """puppet — drive a logged-in browser tab from the CLI, and feed raw pa
   puppet history get <id>               one capture by id
 
   puppet feed [N]                       last N feed captures (default 20)
+  puppet log [N] [-f] [--kind a,b]      the event log: clients, commands, captures,
+                                        feed, pins, auth failures. -f follows it.
 
   --timeout S   override the js wait (default 30s)
 """
@@ -225,6 +227,29 @@ def cmd_feed(rest):
               f"{e.get('bytes', 0)/1000:>6.0f} KB  {e.get('url', '')}")
 
 
+def _fmt_event(e) -> str:
+    t = time.strftime("%H:%M:%S", time.localtime(e["ts"]))
+    rest = {k: v for k, v in e.items() if k not in ("id", "ts", "kind")}
+    body = "  ".join(f"{k}={v}" for k, v in rest.items())
+    return f"{t}  {e['kind']:<16} {body}"
+
+
+def cmd_log(rest):
+    follow = "-f" in rest
+    kinds, rest = _opt([r for r in rest if r != "-f"], "--kind", "")
+    n = int(rest[0]) if rest else 50
+    r = client.events(0, n, kinds)
+    for e in r["events"]:
+        print(_fmt_event(e), flush=True)
+    cursor = r["last"]
+    while follow:
+        time.sleep(1)
+        r = client.events(cursor, 500, kinds)
+        for e in r["events"]:
+            print(_fmt_event(e), flush=True)
+        cursor = max(cursor, r["last"]) if r["last"] >= cursor else r["last"]
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if not argv or argv[0] in ("-h", "--help", "help"):
@@ -240,6 +265,11 @@ def main(argv=None):
             print(_install_url(config.require()))
         elif cmd == "feed":
             cmd_feed(rest)
+        elif cmd == "log":
+            try:
+                cmd_log(rest)
+            except KeyboardInterrupt:
+                pass
         elif cmd == "userscript":
             cmd_userscript(rest)
         elif cmd == "status":

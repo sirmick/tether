@@ -165,7 +165,10 @@ function __puppetStart(cfg) {
         const value = await runCode(cmd.code);
         payload = { id: cmd.id, ok: true, value };
       } catch (e) {
-        payload = { id: cmd.id, ok: false, error: String((e && e.stack) || e) };
+        // Firefox's e.stack omits the message, so always lead with name: message.
+        const head = e && e.message !== undefined ? `${e.name || 'Error'}: ${e.message}` : String(e);
+        const stack = e && e.stack ? String(e.stack).split('\n').slice(0, 4).join('\n') : '';
+        payload = { id: cmd.id, ok: false, error: stack ? `${head}\n${stack}` : head };
       }
       try {
         await req('POST', '/result', payload);
@@ -376,6 +379,10 @@ function __puppetStart(cfg) {
       lastUrl = location.href;
       onRoute();
     }, (conf.feed && conf.feed.pollMs) || 500);
+
+    // Heartbeat: re-ask /config every 20s. It picks up rule edits without a reload, and
+    // lets the daemon tell a feed-only tab (which never long-polls) is still open.
+    setInterval(() => { refreshConf().catch(() => {}); }, 20000);
 
     onDomReady(() => {
       try {

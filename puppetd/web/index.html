@@ -4,70 +4,121 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tether</title>
 <style>
-  :root { --fg:#18181b; --mut:#71717a; --line:#e4e4e7; --bg:#fff; --card:#fafafa;
-          --ok:#15803d; --warn:#b45309; --bad:#b91c1c; --acc:#111; }
+  :root { --fg:#18181b; --mut:#71717a; --line:#e4e4e7; --bg:#fff; --card:#fafafa; --code:#f4f4f5;
+          --ok:#15803d; --warn:#b45309; --bad:#b91c1c; --info:#1d4ed8; --acc:#111; }
   @media (prefers-color-scheme: dark) {
-    :root { --fg:#e4e4e7; --mut:#a1a1aa; --line:#3f3f46; --bg:#18181b; --card:#1f1f23;
-            --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; --acc:#e4e4e7; }
+    :root { --fg:#e4e4e7; --mut:#a1a1aa; --line:#3f3f46; --bg:#18181b; --card:#1f1f23; --code:#27272a;
+            --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; --info:#93c5fd; --acc:#e4e4e7; }
   }
   * { box-sizing: border-box; }
-  body { font: 14px/1.55 system-ui, -apple-system, sans-serif; color: var(--fg); background: var(--bg);
-         max-width: 64rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
-  h1 { font-size: 1.5rem; margin: 0; } h2 { font-size: 1.05rem; margin: 0 0 .6rem; }
-  header { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.2rem; }
-  .mut { color: var(--mut); } code { font: 12.5px ui-monospace, monospace; background: var(--card);
-         border: 1px solid var(--line); padding: .05em .35em; border-radius: 4px; overflow-wrap: anywhere; }
+  body { font: 14px/1.5 system-ui, -apple-system, sans-serif; color: var(--fg); background: var(--bg);
+         max-width: 76rem; margin: 0 auto; padding: 1.2rem 1rem 4rem; }
+  h1 { font-size: 1.4rem; margin: 0; } h2 { font-size: 1rem; margin: 0; }
+  header { display: flex; align-items: center; gap: .9rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  .mut { color: var(--mut); }
+  code, pre, textarea, .mono { font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  code { background: var(--code); padding: .05em .35em; border-radius: 4px; overflow-wrap: anywhere; }
   section { border: 1px solid var(--line); background: var(--card); border-radius: 8px;
-            padding: 1rem 1.1rem; margin-bottom: 1rem; }
-  .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
-  .btn { display: inline-block; background: var(--acc); color: var(--bg); padding: .5em 1em;
-         border-radius: 6px; text-decoration: none; font-weight: 600; border: 0; cursor: pointer; font-size: 14px; }
-  .btn.sec { background: transparent; color: var(--fg); border: 1px solid var(--line); font-weight: 500; }
-  .pill { font-size: 12px; padding: .1em .55em; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
-  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+            padding: .9rem 1rem; margin-bottom: 1rem; }
+  .head { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; margin-bottom: .6rem; }
+  .head .sp { flex: 1; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .grid > section { margin-bottom: 0; }
+  .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+  .btn { display: inline-block; background: var(--acc); color: var(--bg); padding: .4em .85em;
+         border-radius: 6px; text-decoration: none; font-weight: 600; border: 1px solid var(--acc);
+         cursor: pointer; font-size: 13px; }
+  .btn.sec { background: transparent; color: var(--fg); border-color: var(--line); font-weight: 500; }
+  .btn.sm { padding: .1em .5em; font-size: 12px; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  input[type=text], textarea { width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--line);
+         border-radius: 6px; padding: .45em .6em; font-size: 13px; }
+  textarea { resize: vertical; min-height: 4.5em; }
+  .pill { font-size: 11.5px; padding: .05em .5em; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .info { color: var(--info); }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { font-weight: 600; color: var(--mut); }
-  td.url { max-width: 28rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  ol li, ul li { margin-bottom: .35rem; } .empty { color: var(--mut); font-style: italic; }
-  details summary { cursor: pointer; font-weight: 600; }
+  th, td { text-align: left; padding: .32rem .45rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--mut); font-size: 12px; }
+  td.url { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  tr.gone td { opacity: .5; }
+  .empty { color: var(--mut); font-style: italic; }
+  pre.out { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: .5em .7em;
+            max-height: 16rem; overflow: auto; margin: .6rem 0 0; white-space: pre-wrap; word-break: break-word; }
+  #log { max-height: 30rem; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+  .ev { display: grid; grid-template-columns: 5.2rem 8.5rem minmax(0, 1fr); gap: .6rem; padding: .22rem .6rem;
+        border-bottom: 1px solid var(--line); font-size: 12.5px; }
+  .ev:last-child { border-bottom: 0; }
+  .ev .t { color: var(--mut); } .ev .k { font-weight: 600; }
+  .ev .d { overflow-wrap: anywhere; }
+  .chips { display: flex; gap: .3rem; flex-wrap: wrap; }
+  .chip { font-size: 12px; padding: .1em .6em; border-radius: 999px; border: 1px solid var(--line);
+          background: transparent; color: var(--fg); cursor: pointer; }
+  .chip.on { background: var(--acc); color: var(--bg); border-color: var(--acc); }
+  details summary { cursor: pointer; font-weight: 600; } details { margin-top: .4rem; }
+  ol li, ul li { margin-bottom: .3rem; }
 </style>
 
 <header>
   <h1>tether</h1>
   <span class="mut" id="daemon"></span>
   <span id="conn" class="pill">…</span>
+  <span id="stale"></span>
 </header>
 
 <section>
-  <h2>Userscript</h2>
-  <div class="row" style="margin-bottom:.6rem">
+  <div class="head"><h2>Clients</h2><span class="mut" id="routing"></span><span class="sp"></span>
+    <button class="btn sec sm" id="unpin" hidden>Release pin</button></div>
+  <table>
+    <thead><tr><th>tab</th><th>state</th><th>page</th><th>channel</th><th>script</th><th>seen</th><th></th></tr></thead>
+    <tbody id="clients"></tbody>
+  </table>
+</section>
+
+<div class="grid">
+  <section>
+    <div class="head"><h2>Console</h2><span class="sp"></span><span class="mut" id="target"></span></div>
+    <div class="row" style="margin-bottom:.5rem; flex-wrap:nowrap">
+      <input type="text" id="url" placeholder="https://… — navigate the active tab">
+      <button class="btn sec" id="go">Go</button>
+    </div>
+    <textarea id="code" spellcheck="false">return { title: document.title, url: location.href }</textarea>
+    <div class="row" style="margin-top:.5rem">
+      <button class="btn" id="run">Run</button>
+      <span class="mut">ctrl+enter · <code>return</code> a JSON value · <code>await</code> and
+        <code>waitFor(sel)</code> work</span>
+    </div>
+    <pre class="out" id="out" hidden></pre>
+  </section>
+
+  <section>
+    <div class="head"><h2>Log</h2><span class="sp"></span>
+      <div class="chips" id="filters"></div>
+      <button class="chip" id="pause">pause</button></div>
+    <div id="log"></div>
+  </section>
+</div>
+
+<section style="margin-top:1rem">
+  <div class="head"><h2>Userscript</h2><span class="sp"></span>
+    <span>current <code id="ver"></code></span></div>
+  <div class="row" style="margin-bottom:.5rem">
     <a class="btn" id="install">Install / update</a>
     <button class="btn sec" id="copy">Copy install URL</button>
-    <span>current version <code id="ver"></code></span>
-    <span id="stale"></span>
   </div>
   <p class="mut" style="margin:0">
     Opening the link in Firefox with Violentmonkey shows an install (or update) dialog. Installed
-    scripts also re-check that URL on their own; to force it, open the Violentmonkey dashboard and
-    click <b>Check for updates</b>. The version only changes when the script does — new code, a new
-    control site, a new feed domain, or a new secret.
+    scripts also re-check that URL on their own; to force it, use <b>Check for updates</b> in the
+    Violentmonkey dashboard, then reload open tabs. The version changes only when the script does —
+    new code, a new control site, a new feed domain, or a new secret.
   </p>
 </section>
 
 <section>
-  <h2>Tabs</h2>
-  <table>
-    <thead><tr><th>tab</th><th>page</th><th>channel</th><th>script</th><th>seen</th></tr></thead>
-    <tbody id="tabs"></tbody>
-  </table>
-</section>
-
-<section>
-  <h2>Feed</h2>
+  <div class="head"><h2>Feed</h2><span class="sp"></span><span class="mut" id="fcount"></span></div>
   <p style="margin-top:0">Captures go to <code id="fdir"></code>; rules are read from
     <code id="frules"></code> on every page load (edit freely, no reinstall).</p>
-  <table style="margin-bottom:1rem">
+  <table style="margin-bottom:.8rem">
     <thead><tr><th>site</th><th>host</th><th>path</th><th>terms</th><th>mode</th></tr></thead>
     <tbody id="sites"></tbody>
   </table>
@@ -81,15 +132,14 @@
   <h2>Setup</h2>
   <ol>
     <li>Install <a href="https://violentmonkey.github.io/" target="_blank" rel="noopener">Violentmonkey</a>
-      in Firefox (on the machine you browse from).</li>
+      in Firefox on the machine you browse from.</li>
     <li>If the old <code>puppet</code> or <code>Passive Page Capture</code> scripts are installed,
-      <b>delete them</b> in the Violentmonkey dashboard — this script replaces both, and running
-      them side by side handles every page twice.</li>
-    <li>Click <b>Install / update</b> above, then <b>Confirm installation</b>.</li>
-    <li>Open a site from the control list and foreground the tab once. It appears under
-      <b>Tabs</b> with channel <i>control</i>; <code>puppet status</code> shows it connected.</li>
-    <li>Browse a feed site; matching pages appear under <b>Feed</b> as they are saved.
-      <kbd>alt+shift+S</kbd> (or the Violentmonkey menu → <i>Capture this page now</i>) saves on demand.</li>
+      <b>delete them</b> — this script replaces both, and side by side they handle every page twice.</li>
+    <li>Click <b>Install / update</b>, then <b>Confirm installation</b>.</li>
+    <li>Open a site from the control list and foreground the tab once: it shows under <b>Clients</b>
+      as <i>control</i> and becomes the active tab.</li>
+    <li>Browse a feed site; saves appear in the <b>Log</b> and under <b>Feed</b>.
+      <kbd>alt+shift+S</kbd> (or Violentmonkey menu → <i>Capture this page now</i>) saves on demand.</li>
   </ol>
   <details>
     <summary>Adding sites</summary>
@@ -98,19 +148,19 @@
         <code id="cfgpath"></code>, e.g. <code>*://*.example.com/*</code>.</li>
       <li><b>Feed</b> (captured, never driven): add a rule to the feed rules file —
         <code>{"name", "hostSuffix", "pathPrefix", "terms", "mode", "auto", "minChars"}</code>.</li>
-      <li>Either way the script version bumps if a new domain is involved; update it from here.
-        Rule edits within a known domain need only a tab reload.</li>
+      <li>A new domain bumps the script version — update it here. Rule edits within a known domain
+        reach open tabs within 20s.</li>
     </ul>
   </details>
   <details>
-    <summary>Driving it</summary>
+    <summary>Driving it from a terminal</summary>
     <ul>
       <li><code>puppet status</code> — connected tabs and which one is active</li>
       <li><code>puppet js 'return document.title'</code> — eval in the active tab, get JSON back</li>
       <li><code>puppet goto URL</code>, <code>puppet click SEL</code>, <code>puppet wait SEL</code>,
         then <code>puppet history last</code> to see where you landed</li>
       <li><code>puppet pin</code> before a long run with several tabs open</li>
-      <li><code>puppet feed</code> — latest feed captures</li>
+      <li><code>puppet log -f</code> — this log in a terminal; <code>puppet feed</code> — latest captures</li>
     </ul>
   </details>
 </section>
@@ -121,7 +171,10 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const ago = (s) => s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`;
-  const api = (p) => fetch(p, { headers: { 'X-Puppet-Secret': K } }).then((r) => r.json());
+  const H = { 'X-Puppet-Secret': K, 'X-Puppet-Client': 'ui' };
+  const api = (p) => fetch(p, { headers: H }).then((r) => r.json());
+  const post = (p, body) => fetch(p, { method: 'POST', headers: { ...H, 'Content-Type': 'application/json' },
+                                       body: JSON.stringify(body) }).then((r) => r.json());
 
   $('daemon').textContent = BOOT.daemon;
   $('install').href = BOOT.install;
@@ -129,50 +182,165 @@
   $('copy').onclick = () => navigator.clipboard.writeText(BOOT.install)
     .then(() => { $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy install URL', 1500); });
 
-  function render(st, recent) {
+  // ---------------------------------------------------------------- status
+  let ST = null;
+
+  function renderStatus(st) {
+    ST = st;
     const cur = st.script.version;
     $('ver').textContent = cur;
-    $('conn').textContent = st.connected ? 'tab connected' : 'no control tab';
-    $('conn').className = 'pill ' + (st.connected ? 'ok' : 'warn');
-
-    const clients = st.clients || [];
-    const stale = clients.filter((c) => c.ver !== cur && c.ver !== 'dev');
+    const live = (st.clients || []).filter((c) => !c.gone);
+    $('conn').textContent = st.connected ? 'control tab connected' : (live.length ? 'feed tabs only' : 'no clients');
+    $('conn').className = 'pill ' + (st.connected ? 'ok' : live.length ? 'info' : 'warn');
+    const stale = live.filter((c) => c.ver !== cur && c.ver !== 'dev');
     $('stale').innerHTML = stale.length
-      ? `<span class="pill bad">${stale.length} tab${stale.length > 1 ? 's' : ''} on an old version — update, then reload them</span>`
-      : (clients.length ? '<span class="pill ok">all tabs current</span>' : '');
+      ? `<span class="pill bad">${stale.length} tab${stale.length > 1 ? 's' : ''} on an old script — update, then reload</span>` : '';
 
-    $('tabs').innerHTML = clients.length ? clients.map((c) => {
-      const active = c.tab === st.active_tab ? ' <span class="pill ok">active</span>' : '';
-      const pinned = c.tab === st.pinned ? ' <span class="pill">pinned</span>' : '';
+    $('routing').textContent = st.pinned ? `commands go to pinned tab ${st.pinned}`
+      : st.active_tab ? `commands go to ${st.active_tab} (most recent foreground)` : 'no tab to receive commands';
+    $('unpin').hidden = !st.pinned;
+    $('target').textContent = st.active_tab ? `→ ${st.active_tab}` : '→ no control tab';
+    $('run').disabled = $('go').disabled = !st.active_tab;
+
+    const det = Object.fromEntries((st.tab_detail || []).map((d) => [d.tab, d]));
+    const rows = (st.clients || []);
+    $('clients').innerHTML = rows.length ? rows.map((c) => {
+      const d = det[c.tab];
+      const tags = [];
+      if (c.gone) tags.push('<span class="pill">gone</span>');
+      else if (c.tab === st.active_tab) tags.push('<span class="pill ok">active</span>');
+      else tags.push('<span class="pill info">connected</span>');
+      if (c.tab === st.pinned) tags.push('<span class="pill warn">pinned</span>');
+      if (d && d.driving) tags.push('<span class="pill">driving</span>');
       const ver = c.ver === cur || c.ver === 'dev' ? `<span class="ok">${esc(c.ver)}</span>`
-                                                   : `<span class="bad">${esc(c.ver)} (old)</span>`;
-      return `<tr><td><code>${esc(c.tab)}</code>${active}${pinned}</td>
+                                                   : `<span class="bad">${esc(c.ver)} · old</span>`;
+      const pin = c.control && !c.gone && c.tab !== st.pinned
+        ? `<button class="btn sec sm" data-pin="${esc(c.tab)}">pin</button>` : '';
+      return `<tr class="${c.gone ? 'gone' : ''}"><td><code>${esc(c.tab)}</code></td><td>${tags.join(' ')}</td>
         <td class="url" title="${esc(c.url)}">${esc(c.url)}</td>
-        <td>${c.control ? 'control + feed' : 'feed only'}</td><td>${ver}</td><td>${ago(c.age)} ago</td></tr>`;
-    }).join('') : '<tr><td colspan=5 class="empty">No script has checked in recently. Install it, then open a matching site.</td></tr>';
+        <td>${c.control ? 'control + feed' : 'feed only'}</td><td>${ver}</td><td>${ago(c.age)} ago</td><td>${pin}</td></tr>`;
+    }).join('') : '<tr><td colspan=7 class="empty">No script has checked in. Install it, then open a matching site.</td></tr>';
 
     $('fdir').textContent = st.feed.dir;
     $('frules').textContent = st.feed.rules;
+    $('fcount').textContent = `${st.feed.captures} captures`;
     const sites = st.feed.sites || [];
     $('sites').innerHTML = sites.length ? sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.hostSuffix)}</td>
       <td>${esc(s.pathPrefix || '/')}</td><td>${esc((s.terms || []).join(', ') || '(any page)')}</td>
       <td>${s.auto ? 'auto' : 'hotkey only'}</td></tr>`).join('')
       : '<tr><td colspan=5 class="empty">No feed rules yet.</td></tr>';
+  }
 
-    $('recent').innerHTML = recent.length ? recent.slice().reverse().map((e) => `<tr>
+  function renderRecent(list) {
+    $('recent').innerHTML = list.length ? list.slice().reverse().map((e) => `<tr>
       <td>${esc((e.capturedAt || '').slice(0, 19).replace('T', ' '))}</td><td>${esc(e.site)}</td>
       <td>${Math.round((e.bytes || 0) / 1000)} KB</td><td class="url" title="${esc(e.url)}">${esc(e.url)}</td></tr>`).join('')
       : '<tr><td colspan=4 class="empty">Nothing captured yet.</td></tr>';
   }
 
+  $('clients').onclick = (e) => {
+    const t = e.target.closest('[data-pin]');
+    if (t) api('/pin?tab=' + encodeURIComponent(t.dataset.pin)).then(tick);
+  };
+  $('unpin').onclick = () => api('/pin?tab=').then(tick);
+
+  // --------------------------------------------------------------- console
+  function show(res) {
+    const o = $('out'); o.hidden = false;
+    if (res && res.ok) { o.className = 'out'; o.textContent = typeof res.value === 'string' ? res.value : JSON.stringify(res.value, null, 2); }
+    else { o.className = 'out bad'; o.textContent = (res && res.error) || 'no response'; }
+  }
+  async function run(code, timeout = 30) {
+    $('run').disabled = true;
+    try { show(await post('/js', { code, timeout })); }
+    catch (e) { show({ ok: false, error: String(e) }); }
+    finally { $('run').disabled = !(ST && ST.active_tab); pollLog(); }
+  }
+  $('run').onclick = () => run($('code').value);
+  $('code').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run($('code').value); } };
+  $('go').onclick = () => {
+    const u = $('url').value.trim(); if (!u) return;
+    // The page unloads mid-call, so the reply never comes back; the log shows the landing.
+    run(`setTimeout(() => { location.href = ${JSON.stringify(u)}; }, 50); return 'navigating';`, 10);
+  };
+  $('url').onkeydown = (e) => { if (e.key === 'Enter') $('go').click(); };
+
+  // ------------------------------------------------------------------- log
+  const FILTERS = { all: [], clients: ['client', 'pin'], commands: ['cmd'], pages: ['history', 'feed'],
+                    problems: ['cmd.timeout', 'cmd.late', 'cmd.requeued', 'auth', 'feed.no-rule', 'feed.error', 'client.gone', 'pin.stale'] };
+  let filter = 'all', paused = false, cursor = 0;
+  const events = [];
+  $('filters').innerHTML = Object.keys(FILTERS).map((f) => `<button class="chip${f === filter ? ' on' : ''}" data-f="${f}">${f}</button>`).join('');
+  $('filters').onclick = (e) => {
+    const b = e.target.closest('[data-f]'); if (!b) return;
+    filter = b.dataset.f;
+    [...$('filters').children].forEach((c) => c.classList.toggle('on', c === b));
+    drawLog();
+  };
+  $('pause').onclick = () => { paused = !paused; $('pause').classList.toggle('on', paused); if (!paused) drawLog(); };
+
+  const short = (u) => { try { const x = new URL(u); return x.host + x.pathname + (x.search.length > 1 ? x.search.slice(0, 40) : ''); } catch (e) { return u || ''; } };
+  const TONE = { 'client.connect': 'ok', 'client.gone': 'mut', 'cmd.done': 'ok', 'cmd.timeout': 'bad',
+                 'cmd.late': 'warn', 'cmd.requeued': 'warn', 'auth.fail': 'bad', 'feed.saved': 'ok',
+                 'feed.no-rule': 'warn', 'feed.error': 'bad', 'pin.stale': 'warn', 'daemon.start': 'info' };
+
+  function describe(e) {
+    const tab = e.tab ? `<code>${esc(e.tab)}</code> ` : '';
+    switch (e.kind) {
+      case 'client.connect': return `${tab}${e.control ? 'control' : 'feed-only'} · v${esc(e.ver)} · ${esc(short(e.url))}`;
+      case 'client.navigate': return `${tab}→ ${esc(short(e.url))}`;
+      case 'client.gone': return `${tab}silent — closed or navigated away (${esc(short(e.url))})`;
+      case 'cmd.queued': return `<span class="mut">by ${esc(e.by)}</span> <code>${esc(e.code)}</code>`;
+      case 'cmd.done': return `${tab}<span class="mut">${e.ms} ms · by ${esc(e.by)}</span> ` +
+        (e.ok ? esc(e.value) : `<span class="bad">${esc(String(e.error).split('\n')[0])}</span>`);
+      case 'cmd.timeout': return `${tab}after ${e.after}s — ${esc(e.stage)}`;
+      case 'cmd.requeued': return esc(e.reason);
+      case 'cmd.late': return 'answer arrived after its caller gave up';
+      case 'history.capture': return `${tab}#${e.id} ${esc(short(e.url))}`;
+      case 'feed.saved': return `${tab}${esc(e.site)} · ${Math.round((e.bytes || 0) / 1000)} KB · ${esc(short(e.url))}`;
+      case 'feed.duplicate': return `${tab}${esc(e.site)} · unchanged · ${esc(short(e.url))}`;
+      case 'feed.too-soon': return `${tab}${esc(e.site)} · again in ${e.againIn}s · ${esc(short(e.url))}`;
+      case 'feed.no-rule': return `${tab}no rule matches ${esc(short(e.url))}`;
+      case 'pin': return e.tab ? `pinned ${tab}` : 'pin released';
+      case 'pin.stale': return `${tab}pinned tab went silent — commands will wait for it`;
+      case 'auth.fail': return `${esc(e.remote)} ${esc(e.path)} — ${esc(e.why)}`;
+      case 'daemon.start': return `listening on ${esc(e.host)}:${e.port}`;
+      default: return esc(JSON.stringify(e));
+    }
+  }
+
+  function drawLog() {
+    if (paused) return;
+    const pre = FILTERS[filter];
+    const shown = events.filter((e) => !pre.length || pre.some((p) => e.kind.startsWith(p))).slice(-400).reverse();
+    $('log').innerHTML = shown.length ? shown.map((e) => {
+      const t = new Date(e.ts * 1000).toLocaleTimeString([], { hour12: false });
+      return `<div class="ev"><span class="t mono">${t}</span><span class="k ${e.kind === 'cmd.done' && !e.ok ? 'bad' : (TONE[e.kind] || '')}">${esc(e.kind)}</span>
+        <span class="d">${describe(e)}</span></div>`;
+    }).join('') : '<div class="ev"><span></span><span></span><span class="empty">nothing yet</span></div>';
+  }
+
+  async function pollLog() {
+    try {
+      const r = await api(`/events?since=${cursor}&n=500`);
+      if (r.events.length) {
+        events.push(...r.events); cursor = r.last;
+        if (events.length > 2000) events.splice(0, events.length - 2000);
+        drawLog();
+      } else if (r.last < cursor) { cursor = 0; }  // daemon restarted with a fresh log
+    } catch (e) {}
+  }
+
+  // ------------------------------------------------------------------ loop
   async function tick() {
     try {
-      const [st, fr] = await Promise.all([api('/status'), api('/feed/recent?n=15')]);
-      render(st, fr.captures || []);
+      const [st, fr] = await Promise.all([api('/status'), api('/feed/recent?n=12')]);
+      renderStatus(st); renderRecent(fr.captures || []);
     } catch (e) {
       $('conn').textContent = 'daemon unreachable'; $('conn').className = 'pill bad';
     }
   }
-  tick(); setInterval(tick, 3000);
+  tick(); pollLog(); drawLog();
+  setInterval(tick, 2500); setInterval(pollLog, 1500);
 </script>
 </html>

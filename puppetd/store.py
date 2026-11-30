@@ -18,6 +18,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .events import EventLog, preview
+
 # A browser is considered "connected" if it has polled/captured within this window.
 LIVENESS_WINDOW = 35.0
 
@@ -33,6 +35,11 @@ SESSION_GRACE = 25.0
 # from this recently. Reported separately so a caller can tell a real second tab from a
 # stale id still ageing out of the 35s window.
 FRESH_WINDOW = 10.0
+
+# A script instance not heard from for this long is reported gone. Every instance
+# re-checks /config at least every 20s (control tabs also long-poll), so this is
+# ~2 missed beats — a navigation's brief silence never trips it.
+GONE_AFTER = 45.0
 
 
 class Store:
@@ -56,6 +63,8 @@ class Store:
         # tabs never poll, so letting them into _tabs would make them "active" and
         # strand commands.
         self._clients: dict[str, dict] = {}
+        self._meta: dict[str, dict] = {}       # cmd id -> {by, t0, tab} while a caller waits
+        self.events = EventLog(self.root)
 
     # ----------------------------------------------------------------- history
     def _load_index(self) -> list[dict]:
@@ -92,6 +101,8 @@ class Store:
             }
             self._history.append(entry)
             self._save_index()
+            self.events.emit("history.capture", tab=tabid, id=cid, url=url, title=title,
+                             bytes=entry["bytes"])
             self._status = {"url": url, "tab": tab, "title": title, "ts": ts}
             self._last_seen = time.time()
             return entry
@@ -127,12 +138,31 @@ class Store:
         if not tabid:
             return
         with self._cond:
+            prev = self._clients.get(tabid)
             self._clients[tabid] = {"url": url, "ver": ver, "control": bool(control),
-                                    "last_seen": time.time()}
+                                    "last_seen": time.time(), "gone": False,
+                                    "first_seen": prev["first_seen"] if prev else time.time()}
+            if prev is None or prev.get("gone"):
+                self.events.emit("client.connect", tab=tabid, url=url, ver=ver,
+                                 control=bool(control))
+            elif url and prev.get("url") != url:
+                self.events.emit("client.navigate", tab=tabid, url=url, control=bool(control))
             # Bounded: a long session sees a new id per page load.
             if len(self._clients) > 200:
                 for tid in sorted(self._clients, key=lambda t: self._clients[t]["last_seen"])[:50]:
                     del self._clients[tid]
+
+    def reap(self) -> None:
+        """Report script instances that went quiet (closed tab, navigated away, sleep)."""
+        with self._cond:
+            now = time.time()
+            for tid, c in self._clients.items():
+                if not c.get("gone") and now - c["last_seen"] > GONE_AFTER:
+                    c["gone"] = True
+                    self.events.emit("client.gone", tab=tid, url=c.get("url"),
+                                     after=round(now - c["first_seen"]))
+                    if self._pinned == tid:
+                        self.events.emit("pin.stale", tab=tid)
 
     def clients(self, window: float = 600.0) -> list[dict]:
         with self._cond:
@@ -194,6 +224,7 @@ class Store:
         with self._cond:
             self._pinned = tabid or None
             self._cond.notify_all()
+            self.events.emit("pin", tab=self._pinned)
             return {"pinned": self._pinned,
                     "known": self._pinned in self._tabs if self._pinned else None}
 
@@ -258,25 +289,44 @@ class Store:
                 f"domain to ~/.puppet/config.json 'match' and force-update the script.")
 
     # ----------------------------------------------------------- command flow
-    def enqueue(self, code: str, timeout: float) -> dict:
-        """CLI side: queue code for the browser and block for the result."""
+    def enqueue(self, code: str, timeout: float, by: str | None = None) -> dict:
+        """CLI side: queue code for the browser and block for the result.
+
+        `by` names the caller (cli, ui, mcp, a script) for the event log.
+        """
         cid = uuid.uuid4().hex
         with self._cond:
             self._queue.append({"id": cid, "code": code})
+            self._meta[cid] = {"by": by or "api", "t0": time.time(), "tab": None}
+            self.events.emit("cmd.queued", cmd=cid[:8], by=by or "api", code=preview(code, 500))
             self._cond.notify_all()
             deadline = time.time() + timeout
-            while cid not in self._results:
-                remaining = deadline - time.time()
-                if remaining <= 0:
-                    # Give up; drop the command if still queued/in-flight.
-                    self._queue = [c for c in self._queue if c["id"] != cid]
-                    self._inflight.pop(cid, None)
-                    return {
-                        "ok": False,
-                        "error": "timeout: no puppet tab responding",
-                    }
-                self._cond.wait(remaining)
-            return self._results.pop(cid)
+            try:
+                while cid not in self._results:
+                    remaining = deadline - time.time()
+                    if remaining <= 0:
+                        # Give up; drop the command if still queued/in-flight.
+                        picked = cid in self._inflight
+                        self._queue = [c for c in self._queue if c["id"] != cid]
+                        self._inflight.pop(cid, None)
+                        self.events.emit("cmd.timeout", cmd=cid[:8], tab=self._meta[cid]["tab"],
+                                         by=by or "api", after=timeout,
+                                         stage="running" if picked else "no tab picked it up")
+                        return {
+                            "ok": False,
+                            "error": "timeout: no puppet tab responding",
+                        }
+                    self._cond.wait(remaining)
+                res = self._results.pop(cid)
+                m = self._meta[cid]
+                self.events.emit("cmd.done", cmd=cid[:8], tab=m["tab"], by=m["by"],
+                                 ok=bool(res.get("ok")),
+                                 ms=round((time.time() - m["t0"]) * 1000),
+                                 value=preview(res.get("value")) if res.get("ok") else None,
+                                 error=None if res.get("ok") else preview(res.get("error")))
+                return res
+            finally:
+                self._meta.pop(cid, None)
 
     def poll(self, timeout, tabid=None, visible=False, url=None) -> dict | None:
         """Userscript side: long-poll for the next command (or None on timeout).
@@ -296,6 +346,8 @@ class Store:
                     cmd = self._queue.pop(0)
                     self._inflight[cmd["id"]] = cmd
                     self._tabs[tabid]["last_cmd"] = now   # this tab now owns the session
+                    if cmd["id"] in self._meta:
+                        self._meta[cmd["id"]]["tab"] = tabid
                     return cmd
                 remaining = deadline - now
                 if remaining <= 0:
@@ -308,12 +360,19 @@ class Store:
         with self._cond:
             if self._inflight.pop(cmd["id"], None) is not None:
                 self._queue.insert(0, cmd)
+                self.events.emit("cmd.requeued", cmd=cmd["id"][:8],
+                                 reason="tab went away before receiving it")
                 self._cond.notify_all()
 
     def put_result(self, cid: str, result: dict) -> None:
         """Userscript side: deliver a command's result, waking the blocked CLI."""
         with self._cond:
             self._inflight.pop(cid, None)
-            self._results[cid] = result
+            # Only keep results someone is still waiting for; a late answer to a
+            # timed-out command would otherwise sit in _results forever.
+            if cid in self._meta:
+                self._results[cid] = result
+            else:
+                self.events.emit("cmd.late", cmd=str(cid)[:8], ok=bool(result.get("ok")))
             self._last_seen = time.time()
             self._cond.notify_all()
