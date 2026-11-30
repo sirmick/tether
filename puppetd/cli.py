@@ -44,6 +44,14 @@ HELP = """puppet — drive a logged-in browser tab from the CLI, and feed raw pa
   puppet log [N] [-f] [--kind a,b]      the event log: clients, commands, captures,
                                         feed, pins, auth failures. -f follows it.
 
+  puppet pipeline [status]              stages and counts (pending/leased/done/failed)
+  puppet pipeline stages [FILE]         show stage definitions, or load them from FILE
+  puppet pipeline replay STAGE [--site S] [--since ISO] [--disposition D] [--failed]
+  puppet pipeline outputs STAGE [--since SEQ] [N]
+  puppet pipeline failures STAGE
+  puppet work [--stage S] (--exec CMD | --claude [--model M]) [--once] [--limit N]
+                                        run a worker: claim items, process, submit
+
   --timeout S   override the js wait (default 30s)
 """
 
@@ -252,6 +260,58 @@ def cmd_log(rest):
         cursor = max(cursor, r["last"]) if r["last"] >= cursor else r["last"]
 
 
+def cmd_pipeline(rest):
+    sub = rest[0] if rest else "status"
+    rest = rest[1:]
+    if sub == "status":
+        st = client._req("GET", "/pipeline")
+        print(f"{st['captures']} captures · stages from {st['stagesFile']}")
+        for s in st["stages"]:
+            after = f" after {s['after']}" if s.get("after") else ""
+            disp = "  " + ", ".join(f"{k}:{v}" for k, v in s["dispositions"].items()) if s["dispositions"] else ""
+            print(f"  {s['name']:<16} v{s['version']:<11} eligible {s['eligible']:>5}  pending {s['pending']:>5}"
+                  f"  leased {s['leased']:>3}  done {s['done']:>5}  failed {s['failed']:>4}{after}{disp}")
+    elif sub == "stages":
+        if rest:
+            doc = json.loads(Path(rest[0]).read_text())
+            out(client._req("POST", "/pipeline/stages", doc))
+        else:
+            out(client._req("GET", "/pipeline/stages"))
+    elif sub == "replay":
+        stage, rest = rest[0], rest[1:]
+        body = {"stage": stage}
+        for k in ("site", "since", "until", "disposition"):
+            v, rest = _opt(rest, f"--{k}")
+            if v:
+                body[k] = v
+        if "--failed" in rest:
+            body["states"] = ["failed"]
+        out(client._req("POST", "/pipeline/replay", body))
+    elif sub == "outputs":
+        stage, rest = rest[0], rest[1:]
+        since, rest = _opt(rest, "--since", "0")
+        n = rest[0] if rest else "50"
+        out(client._req("GET", f"/pipeline/outputs?stage={stage}&since={since}&n={n}"))
+    elif sub == "failures":
+        out(client._req("GET", f"/pipeline/failures?stage={rest[0]}"))
+    else:
+        print(f"unknown: pipeline {sub}", file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_work(rest):
+    from . import worker
+
+    stage, rest = _opt(rest, "--stage")
+    exec_cmd, rest = _opt(rest, "--exec")
+    model, rest = _opt(rest, "--model")
+    limit, rest = _opt(rest, "--limit", "0")
+    tmo, rest = _opt(rest, "--item-timeout", "300")
+    n = worker.run(stage=stage, exec_cmd=exec_cmd, claude="--claude" in rest, model=model,
+                   once="--once" in rest, limit=int(limit), timeout=float(tmo))
+    print(f"{n} items processed", file=sys.stderr)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if not argv or argv[0] in ("-h", "--help", "help"):
@@ -267,6 +327,13 @@ def main(argv=None):
             print(_install_url(config.require()))
         elif cmd == "feed":
             cmd_feed(rest)
+        elif cmd == "pipeline":
+            cmd_pipeline(rest)
+        elif cmd == "work":
+            try:
+                cmd_work(rest)
+            except KeyboardInterrupt:
+                pass
         elif cmd == "log":
             try:
                 cmd_log(rest)
@@ -301,6 +368,9 @@ def main(argv=None):
             print(f"unknown command: {cmd}\n", file=sys.stderr)
             print(HELP)
             sys.exit(2)
+    except client.HTTPError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
     except client.DaemonDown as e:
         print(str(e), file=sys.stderr)
         sys.exit(1)

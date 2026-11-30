@@ -83,6 +83,17 @@ def feed_paths(cfg: dict) -> tuple[Path, Path]:
     return d, r
 
 
+def pipeline_paths(cfg: dict) -> tuple[Path, Path]:
+    """Stage definitions and the work ledger. Default beside the feed they process
+    (stages next to the feed rules, the ledger next to the feed dir), so pointing a
+    feed into a project carries its pipeline along."""
+    p = cfg.get("pipeline") or {}
+    feed_dir, rules = feed_paths(cfg)
+    stages = Path(os.path.expanduser(p.get("stages") or str(rules.parent / "pipeline.json")))
+    db = Path(os.path.expanduser(p.get("db") or str(feed_dir.parent / "pipeline.db")))
+    return stages, db
+
+
 def control_globs(cfg: dict) -> list[str]:
     m = cfg.get("match", "*://*/*")
     return [m] if isinstance(m, str) else list(m or [])

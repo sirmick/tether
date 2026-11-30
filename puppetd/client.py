@@ -16,6 +16,10 @@ class DaemonDown(Exception):
     pass
 
 
+class HTTPError(Exception):
+    """The daemon answered, with an error (4xx/5xx) — message is its `error` field."""
+
+
 def _req(method: str, path: str, payload=None, timeout: float = 35):
     cfg = config.require()
     # The CLI is local to the daemon; a 0.0.0.0 bind is reachable via loopback.
@@ -33,6 +37,12 @@ def _req(method: str, path: str, payload=None, timeout: float = 35):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
             return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read() or b"{}").get("error")
+        except ValueError:
+            msg = None
+        raise HTTPError(msg or f"HTTP {e.code}")
     except urllib.error.URLError as e:
         raise DaemonDown(
             f"cannot reach puppet daemon at {cfg['host']}:{cfg['port']} ({e}). "

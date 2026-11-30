@@ -7,6 +7,10 @@ A browser userscript bridge to a backend, doing two jobs:
    [PUPPET.md](./PUPPET.md).
 2. **Feed** (`puppetd/feed.py`) — passively ship the raw HTML of pages you browse
    to disk, for offline fact/data extraction. See [FEED.md](./FEED.md).
+3. **Pipeline** (`puppetd/pipeline.py`) — a replayable work ledger over the feed:
+   declared stages, leases, schemas, dispositions, replay. Workers (an LLM over MCP,
+   `puppet work --claude`, any script) pull items; the daemon runs no models. See
+   [PIPELINE.md](./PIPELINE.md).
 
 Both run over **one userscript, one daemon, one secret**:
 
@@ -36,7 +40,8 @@ claude mcp add --transport http tether http://<host>:8787/mcp --header "X-Puppet
 Tools: `browser_status`, `browser_navigate` (waits for the new page and reports where it
 landed), `browser_snapshot` (text + links + form controls with selectors), `browser_eval`,
 `browser_click`, `browser_fill`, `browser_wait_for`, `browser_pin`, `browser_history`,
-`feed_recent`, `feed_read`, `feed_rules_get`/`set`, `events`. The server's `instructions`
+`feed_recent`, `feed_read`, `feed_rules_get`/`set`, `pipeline_status`/`claim`/`submit`/
+`replay`/`outputs`/`stages_get`/`stages_set`, `events`. The server's `instructions`
 teach the model the rules (one active tab, navigation, the human handles logins/CAPTCHAs);
 the same text is at `GET /info` for anything that doesn't speak MCP.
 
@@ -91,6 +96,7 @@ full design.
 | `puppet log [-f]` | the event log |
 | `puppet status` | is a tab connected, what URL |
 | `puppet feed [N]` | latest feed captures (see [FEED.md](./FEED.md)) |
+| `puppet pipeline …` / `puppet work …` | pipeline status, replay, outputs; run a worker (see [PIPELINE.md](./PIPELINE.md)) |
 | `puppet daemon \| init \| install \| userscript` | lifecycle |
 
 **Locked semantics:** reads return through `js`; `goto` blocks until the new page

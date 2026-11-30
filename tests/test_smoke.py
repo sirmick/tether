@@ -367,6 +367,142 @@ def test_mcp_feed_tools():
     assert st == 200 and "browser_navigate" in info, st
 
 
+STAGES = {"stages": [
+    {"name": "classify", "site": ["fb"], "input": "text", "instructions": "listing or other?",
+     "schema": {"type": "object", "required": ["kind"],
+                "properties": {"kind": {"enum": ["listing", "other"]}}},
+     "dispositionFrom": "kind"},
+    {"name": "extract", "after": "classify", "afterDisposition": ["listing"], "input": "none",
+     "instructions": "price?", "schema": {"type": "object", "required": ["price"],
+                                          "properties": {"price": {"type": "integer"}}}},
+]}
+
+
+def _feed_page(secret, n, body):
+    page = {"url": f"https://www.facebook.com/marketplace/item/{n}", "title": f"t{n}",
+            "textHash": f"h{n}", "html": f"<html><body><p>{body}</p></body></html>"}
+    return _http("POST", "/feed", page, secret)[1]
+
+
+def _pl(method, path, body=None):
+    from puppetd import config
+    return _http(method, path, body, config.load()["secret"])
+
+
+def test_pipeline_flow():
+    _start()
+    from puppetd import config
+
+    _set_rules({**FB_RULES, "minRecaptureSec": 0})
+    secret = config.load()["secret"]
+    _feed_page(secret, 1, "Porsche 911 for sale $45000")
+    _feed_page(secret, 2, "Marketplace home")
+    assert _pl("POST", "/pipeline/stages", STAGES)[0] == 200
+
+    st = {s["name"]: s for s in _pl("GET", "/pipeline")[1]["stages"]}
+    assert st["classify"]["pending"] == 2 and st["extract"]["eligible"] == 0, st
+
+    items = _pl("POST", "/pipeline/claim", {"stage": "classify", "n": 5})[1]["items"]
+    assert len(items) == 2 and "Porsche 911" in items[0]["content"], items
+    assert _pl("POST", "/pipeline/claim", {"stage": "classify"})[1]["items"] == []  # all leased
+
+    a, b = items
+    code, r = _pl("POST", "/pipeline/submit", {"token": a["token"], "output": {"kind": "car"}})
+    assert code == 400 and "not one of" in r["error"], r                     # schema enforced...
+    assert _pl("POST", "/pipeline/submit", {"token": a["token"], "output": {"kind": "listing"}})[1]["state"] == "done"
+    assert _pl("POST", "/pipeline/submit", {"token": b["token"], "output": {"kind": "other"}})[1]["state"] == "done"
+
+    st = {s["name"]: s for s in _pl("GET", "/pipeline")[1]["stages"]}
+    assert st["classify"]["dispositions"] == {"listing": 1, "other": 1}, st
+    assert st["extract"]["eligible"] == 1 and st["extract"]["pending"] == 1, st  # only the listing
+
+    ex = _pl("POST", "/pipeline/claim", {"stage": "extract"})[1]["items"][0]
+    assert ex["upstream"]["output"] == {"kind": "listing"} and "content" not in ex, ex
+    _pl("POST", "/pipeline/submit", {"token": ex["token"], "output": {"price": 45000}})
+
+    out = _pl("GET", "/pipeline/outputs?stage=extract")[1]
+    assert [i["output"] for i in out["items"]] == [{"price": 45000}], out
+    assert _pl("GET", f"/pipeline/outputs?stage=extract&since={out['cursor']}")[1]["items"] == []
+
+    # replay just the 'other' one (nothing downstream of it)
+    r = _pl("POST", "/pipeline/replay", {"stage": "classify", "disposition": "other"})[1]
+    assert r["reset"] == 1 and r["downstream"] == 0, r
+    again = _pl("POST", "/pipeline/claim", {"stage": "classify"})[1]["items"]
+    assert len(again) == 1 and again[0]["capture"]["url"].endswith("/2"), again
+
+    # editing the instructions re-queues everything at a new version
+    v1 = st["classify"]["version"]
+    edited = {"stages": [dict(STAGES["stages"][0], instructions="be stricter"), STAGES["stages"][1]]}
+    _pl("POST", "/pipeline/stages", edited)
+    st2 = {s["name"]: s for s in _pl("GET", "/pipeline")[1]["stages"]}
+    assert st2["classify"]["version"] != v1 and st2["classify"]["pending"] == 2, st2
+    # ...and the change cascades: extract's version moves with its upstream
+    assert st2["extract"]["version"] != st["extract"]["version"], (st, st2)
+
+    # replaying a listing's classification also resets its extraction
+    _pl("POST", "/pipeline/stages", STAGES)   # back to v1, where both are done
+    r = _pl("POST", "/pipeline/replay", {"stage": "classify", "disposition": "listing"})[1]
+    assert r["reset"] == 1 and r["downstream"] == 1, r
+
+
+def test_pipeline_leases_and_backfill():
+    store = _start()
+    import json
+    import threading as th
+
+    from puppetd import config
+    from puppetd.daemon import make_feed
+
+    _set_rules({**FB_RULES, "minRecaptureSec": 0})
+    secret = config.load()["secret"]
+    _feed_page(secret, 1, "one")
+    stages_path, db = config.pipeline_paths(config.load())
+    stages_path.write_text(json.dumps({"stages": [{"name": "s", "maxAttempts": 2, "leaseSec": 0.2}]}))
+
+    # A fresh ledger over an existing feed backfills from index.jsonl.
+    from puppetd.pipeline import Pipeline
+    pl = Pipeline(make_feed(config.load()), stages_path, db.with_name("fresh.db"), store.events)
+    assert pl.sync() == 1 and pl.status()["captures"] == 1
+
+    assert len(pl.claim("s")) == 1
+    time.sleep(0.3)
+    assert len(pl.claim("s")) == 1          # lease lapsed -> claimable again (attempt 2)
+    time.sleep(0.3)
+    assert pl.claim("s") == []              # attempts exhausted -> failed
+    assert pl.status()["stages"][0]["failed"] == 1
+    assert pl.failures("s")[0]["attempts"] == 2
+
+    # A long-polling claim wakes when a new capture lands.
+    got = []
+    t = th.Thread(target=lambda: got.extend(pl.claim("s", wait=5)))
+    t.start()
+    time.sleep(0.3)
+    _feed_page(secret, 2, "two")
+    t.join(6)
+    assert got and got[0]["capture"]["url"].endswith("/2"), got
+
+
+def test_exec_worker():
+    _start()
+    from puppetd import config, worker
+
+    _set_rules({**FB_RULES, "minRecaptureSec": 0})
+    secret = config.load()["secret"]
+    _feed_page(secret, 1, "Porsche 911 $45000")
+    _feed_page(secret, 2, "nothing to see")
+    _pl("POST", "/pipeline/stages", STAGES)
+    classify = ("python3 -c \"import json,sys; i=json.load(sys.stdin); "
+                "print(json.dumps({'kind': 'listing' if '911' in i['content'] else 'other'}))\"")
+    assert worker.run(stage="classify", exec_cmd=classify, once=True) == 2
+    failing = "echo boom >&2; exit 3"
+    assert worker.run(stage="extract", exec_cmd=failing, once=True) == 1
+    st = {s["name"]: s for s in _pl("GET", "/pipeline")[1]["stages"]}
+    assert st["classify"]["dispositions"] == {"listing": 1, "other": 1}, st
+    assert st["extract"]["pending"] == 1, st      # first failure -> retry, not failed
+    fails = _pl("GET", "/pipeline/failures?stage=extract")[1]["failures"]
+    assert fails == [], fails
+
+
 def _main():
     failures = 0
     for name, fn in list(globals().items()):

@@ -16,14 +16,12 @@ is also served at ``GET /info`` for callers that do not speak MCP.
 
 from __future__ import annotations
 
-import gzip
 import json
-from html.parser import HTMLParser
-from pathlib import Path
 
 from .events import preview
+from .feed import html_to_text
 
-SERVER_VERSION = "0.3.0"
+SERVER_VERSION = "0.4.0"
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 INSTRUCTIONS = """\
@@ -58,6 +56,18 @@ The feed
 - Pages matching feed rules are saved as raw HTML as the human browses (no automation).
   `feed_recent` lists captures; `feed_read` returns one as readable text.
 - `feed_rules_get` / `feed_rules_set` edit which sites and terms are captured.
+
+The pipeline (you are the worker)
+- Feed captures flow into a ledger of stages declared in pipeline.json. The daemon runs
+  no models: you pull work with `pipeline_claim`, do what the item's `instructions` say
+  with its `content` (and `upstream` output, if the stage follows another), and return
+  JSON matching its `schema` with `pipeline_submit`. A schema mismatch is rejected but
+  your lease stays valid — fix it and resubmit. If an item can't be done, submit `error`.
+- `disposition` is the mark for a capture (e.g. listing / irrelevant); later stages can
+  select on it. Leases expire (default 5 min) and the item returns to the queue.
+- `pipeline_status` shows counts per stage; `pipeline_outputs` reads results with a
+  cursor; `pipeline_replay` resets items so they are processed again; editing a stage's
+  instructions or schema with `pipeline_stages_set` re-queues everything for it.
 
 Diagnosis: `events` is the daemon's log (clients, commands, navigations, captures,
 timeouts). Read it before guessing why something didn't happen.
@@ -128,6 +138,44 @@ TOOLS = [
      "description": "Replace the feed rules (full JSON object, as returned by feed_rules_get). "
                     "Takes effect in open tabs within ~20s; a new domain also needs a script update.",
      "inputSchema": _schema({"rules": {"type": "object"}}, ["rules"])},
+    {"name": "pipeline_status",
+     "description": "Stages with their version and counts: eligible, pending, leased, done, failed, "
+                    "and done-by-disposition.",
+     "inputSchema": _schema({})},
+    {"name": "pipeline_claim",
+     "description": "Lease up to n work items (from `stage`, or the first stage with work). Each has "
+                    "token, instructions, schema, capture metadata, content, and upstream output. "
+                    "`wait` long-polls up to 60s for new work.",
+     "inputSchema": _schema({"stage": {"type": "string"}, "n": {"type": "integer", "default": 1},
+                             "wait": {"type": "number", "default": 0}})},
+    {"name": "pipeline_submit",
+     "description": "Complete a leased item: `output` (JSON matching the stage schema) and optional "
+                    "`disposition`; or `error` if it cannot be done.",
+     "inputSchema": _schema({"token": {"type": "string"}, "output": {},
+                             "disposition": {"type": "string"}, "error": {"type": "string"}},
+                            ["token"])},
+    {"name": "pipeline_replay",
+     "description": "Reset items of a stage so they are processed again. Filters: site, since/until "
+                    "(ISO capture time), disposition, states (default done+failed), capture id prefixes.",
+     "inputSchema": _schema({"stage": {"type": "string"}, "site": {"type": "string"},
+                             "since": {"type": "string"}, "until": {"type": "string"},
+                             "disposition": {"type": "string"},
+                             "states": {"type": "array", "items": {"type": "string"}},
+                             "captures": {"type": "array", "items": {"type": "string"}}}, ["stage"])},
+    {"name": "pipeline_outputs",
+     "description": "Completed results of a stage in completion order; pass the returned `cursor` "
+                    "as `since` to read only newer ones.",
+     "inputSchema": _schema({"stage": {"type": "string"}, "since": {"type": "integer", "default": 0},
+                             "n": {"type": "integer", "default": 50},
+                             "disposition": {"type": "string"}}, ["stage"])},
+    {"name": "pipeline_stages_get",
+     "description": "The stage definitions (pipeline.json) with their computed versions.",
+     "inputSchema": _schema({})},
+    {"name": "pipeline_stages_set",
+     "description": "Replace the stage definitions: {stages: [{name, site?, urlRegex?, after?, "
+                    "afterDisposition?, input: text|html|none, maxChars?, instructions, schema?, "
+                    "dispositionFrom?, leaseSec?, maxAttempts?, retryDelaySec?, version?}]}.",
+     "inputSchema": _schema({"stages": {"type": "array", "items": {"type": "object"}}}, ["stages"])},
     {"name": "events",
      "description": "The daemon's event log, oldest first. Filter by kind prefixes "
                     "(client, cmd, navigate, session, history, feed, pin, auth).",
@@ -172,45 +220,9 @@ return { url: location.href, title: document.title, text, links, controls };
 """
 
 
-class _Text(HTMLParser):
-    SKIP = {"script", "style", "noscript", "template", "svg", "head"}
-    BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section",
-             "article", "header", "footer", "ul", "ol", "table"}
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.out, self.skip = [], 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in self.SKIP:
-            self.skip += 1
-        elif tag in self.BLOCK:
-            self.out.append("\n")
-
-    def handle_endtag(self, tag):
-        if tag in self.SKIP and self.skip:
-            self.skip -= 1
-        elif tag in self.BLOCK:
-            self.out.append("\n")
-
-    def handle_data(self, data):
-        if not self.skip and data.strip():
-            self.out.append(" ".join(data.split()) + " ")
-
-    def text(self):
-        import re
-        return re.sub(r"\n\s*\n+", "\n\n", "".join(self.out)).strip()
-
-
-def html_to_text(html: str) -> str:
-    p = _Text()
-    p.feed(html)
-    return p.text()
-
-
 class Tools:
-    def __init__(self, store, feed, by: str = "mcp"):
-        self.store, self.feed, self.by = store, feed, by
+    def __init__(self, store, feed, pipeline=None, by: str = "mcp"):
+        self.store, self.feed, self.pipeline, self.by = store, feed, pipeline, by
 
     def _js(self, code: str, timeout: float = 30):
         r = self.store.enqueue(code, timeout, by=self.by)
@@ -280,14 +292,10 @@ class Tools:
                 for e in items]
 
     def feed_read(self, file, max_chars=20000, raw=False):
-        root = self.feed.root.resolve()
-        p = (root / file).resolve()
-        if root not in p.parents or not p.exists():
+        try:
+            html, meta = self.feed.read(file)
+        except FileNotFoundError:
             raise ToolError(f"no such capture: {file}")
-        data = p.read_bytes()
-        html = (gzip.decompress(data) if p.suffix == ".gz" else data).decode("utf-8", "replace")
-        meta_p = Path(str(p).removesuffix(".html.gz").removesuffix(".html") + ".json")
-        meta = json.loads(meta_p.read_text()) if meta_p.exists() else {}
         body = html if raw else html_to_text(html)
         total = len(body)
         if total > max_chars:
@@ -309,6 +317,35 @@ class Tools:
         tmp.replace(self.feed.rules_path)
         self.store.events.emit("feed.rules", by=self.by, sites=len(rules.get("sites", [])))
         return {"ok": True, "sites": [r["name"] for r in rules.get("sites", [])]}
+
+    # -- pipeline
+    def _pl(self, fn, *a, **kw):
+        from .pipeline import PipelineError
+        try:
+            return fn(*a, **kw)
+        except PipelineError as e:
+            raise ToolError(str(e))
+
+    def pipeline_status(self):
+        return self._pl(self.pipeline.status)
+
+    def pipeline_claim(self, stage=None, n=1, wait=0):
+        return self._pl(self.pipeline.claim, stage, n, self.by, float(wait))
+
+    def pipeline_submit(self, token, output=None, disposition=None, error=None):
+        return self._pl(self.pipeline.submit, token, output, disposition, error)
+
+    def pipeline_replay(self, stage, **filters):
+        return self._pl(self.pipeline.replay, stage, **filters)
+
+    def pipeline_outputs(self, stage, since=0, n=50, disposition=None):
+        return self._pl(self.pipeline.outputs, stage, since, n, disposition)
+
+    def pipeline_stages_get(self):
+        return self._pl(self.pipeline.stages)
+
+    def pipeline_stages_set(self, stages):
+        return self._pl(self.pipeline.set_stages, {"stages": stages})
 
     def events(self, since=0, n=50, kinds=None):
         return self.store.events.since(int(since), int(n), kinds or None)

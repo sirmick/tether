@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import threading
 from datetime import datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -95,6 +96,42 @@ def site_matches(rule: dict, url: str) -> bool:
         except re.error:
             return False
     return True
+
+
+class _Text(HTMLParser):
+    SKIP = {"script", "style", "noscript", "template", "svg", "head"}
+    BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section",
+             "article", "header", "footer", "ul", "ol", "table"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.skip = [], 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip += 1
+        elif tag in self.BLOCK:
+            self.out.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self.skip:
+            self.skip -= 1
+        elif tag in self.BLOCK:
+            self.out.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip and data.strip():
+            self.out.append(" ".join(data.split()) + " ")
+
+    def text(self):
+        import re
+        return re.sub(r"\n\s*\n+", "\n\n", "".join(self.out)).strip()
+
+
+def html_to_text(html: str) -> str:
+    p = _Text()
+    p.feed(html)
+    return p.text()
 
 
 class Feed:
@@ -238,6 +275,21 @@ class Feed:
             except Exception:
                 continue
         return out
+
+    def read(self, file: str) -> tuple[str, dict]:
+        """A capture's HTML and metadata by its `file` (relative to the feed dir)."""
+        root = self.root.resolve()
+        p = (root / file).resolve()
+        if root not in p.parents or not p.is_file():
+            raise FileNotFoundError(file)
+        data = p.read_bytes()
+        html = (gzip.decompress(data) if p.suffix == ".gz" else data).decode("utf-8", "replace")
+        meta_p = Path(str(p).removesuffix(".html.gz").removesuffix(".html") + ".json")
+        try:
+            meta = json.loads(meta_p.read_text()) if meta_p.exists() else {}
+        except ValueError:
+            meta = {}
+        return html, meta
 
     def count(self) -> int:
         idx = self.root / "index.jsonl"

@@ -28,6 +28,15 @@ CLI side:
 Callers may name themselves with ``X-Puppet-Client`` (cli, ui, mcp, ...) so the event
 log shows who issued each command.
 
+Pipeline (inverted control — workers pull, see pipeline.py):
+  GET  /pipeline                       stage counts
+  GET  /pipeline/stages                POST /pipeline/stages {stages: [...]}
+  POST /pipeline/claim                 {stage?, n?, wait?, worker?} -> {items: [...]}
+  POST /pipeline/submit                {token, output?, disposition?, error?}
+  POST /pipeline/replay                {stage, site?, since?, until?, disposition?, states?, captures?}
+  GET  /pipeline/outputs?stage=S&since=SEQ&n=N[&disposition=D]
+  GET  /pipeline/failures?stage=S
+
 LLM side:
   POST /mcp             MCP (streamable HTTP, JSON responses) — see mcp.py
   GET  /info            how to drive it, as markdown (the MCP instructions + tool list)
@@ -60,6 +69,7 @@ from . import config as _cfg
 from . import mcp as _mcp
 from . import userscript as _us
 from .feed import Feed
+from .pipeline import Pipeline, PipelineError
 from .store import Store
 
 # How long the userscript's /poll hangs before we tell it to re-poll.
@@ -74,8 +84,8 @@ HOST_OK = re.compile(r"^[A-Za-z0-9._\-]+(:[0-9]{1,5})?$")
 PAGE = Path(__file__).resolve().parent / "web" / "index.html"
 
 
-def make_handler(store: Store, secret: str, feed: Feed):
-    mcp_tools = _mcp.Tools(store, feed)
+def make_handler(store: Store, secret: str, feed: Feed, pipeline: Pipeline):
+    mcp_tools = _mcp.Tools(store, feed, pipeline)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -276,6 +286,23 @@ def make_handler(store: Store, secret: str, feed: Feed):
                 kinds = [k for k in (qs.get("kind", [""])[0]).split(",") if k] or None
                 self._send(200, {"events": store.events.since(num("since", 0), num("n", 200), kinds),
                                  "last": store.events.last_id()})
+            elif path.startswith("/pipeline"):
+                try:
+                    if path == "/pipeline":
+                        return self._send(200, pipeline.status())
+                    if path == "/pipeline/stages":
+                        return self._send(200, {"stages": pipeline.stages(),
+                                                "file": str(pipeline.stages_path)})
+                    stage = qs.get("stage", [""])[0]
+                    if path == "/pipeline/outputs":
+                        return self._send(200, pipeline.outputs(
+                            stage, int(qs.get("since", ["0"])[0]), int(qs.get("n", ["100"])[0]),
+                            qs.get("disposition", [None])[0]))
+                    if path == "/pipeline/failures":
+                        return self._send(200, {"failures": pipeline.failures(stage)})
+                except (PipelineError, ValueError) as e:
+                    return self._send(400, {"error": str(e)})
+                self._send(404, {"error": "not found"})
             elif path == "/feed/recent":
                 try:
                     n = int(qs.get("n", ["20"])[0])
@@ -311,6 +338,28 @@ def make_handler(store: Store, secret: str, feed: Feed):
                 self._send(200, store.navigate(str(body.get("url") or ""),
                                                float(body.get("timeout", 30)),
                                                by=self.headers.get("X-Puppet-Client")))
+            elif path.startswith("/pipeline/"):
+                by = self.headers.get("X-Puppet-Client") or "api"
+                try:
+                    if path == "/pipeline/claim":
+                        items = pipeline.claim(body.get("stage"), int(body.get("n", 1)),
+                                               body.get("worker") or by, float(body.get("wait", 0)),
+                                               body.get("leaseSec"))
+                        return self._send(200, {"items": items})
+                    if path == "/pipeline/submit":
+                        return self._send(200, pipeline.submit(
+                            str(body.get("token") or ""), body.get("output"),
+                            body.get("disposition"), body.get("error")))
+                    if path == "/pipeline/replay":
+                        args = {k: body.get(k) for k in ("site", "since", "until", "disposition",
+                                                         "states", "captures")}
+                        return self._send(200, pipeline.replay(
+                            str(body.get("stage") or ""), all_versions=bool(body.get("allVersions")), **args))
+                    if path == "/pipeline/stages":
+                        return self._send(200, {"stages": pipeline.set_stages(body)})
+                except (PipelineError, ValueError, TypeError) as e:
+                    return self._send(400, {"error": str(e)})
+                self._send(404, {"error": "not found"})
             elif path == "/capture":
                 if not self._control_ok(_cfg.load()):
                     return
@@ -331,6 +380,8 @@ def make_handler(store: Store, secret: str, feed: Feed):
             elif path == "/feed":
                 res = feed.save(body)
                 code = 400 if res.get("status") == "error" else 200
+                if res.get("status") == "saved":
+                    pipeline.sync()
                 store.events.emit(f"feed.{res.get('status')}", tab=self.headers.get("X-Puppet-Tab"),
                                   site=res.get("site"), url=body.get("url"),
                                   trigger=body.get("trigger"), bytes=res.get("bytes"),
@@ -353,9 +404,17 @@ def make_feed(cfg: dict, desktop_notify: bool | None = None) -> Feed:
     return Feed(d, r, desktop_notify)
 
 
+def make_pipeline(cfg: dict, feed: Feed, store: Store) -> Pipeline:
+    stages, db = _cfg.pipeline_paths(cfg)
+    return Pipeline(feed, stages, db, store.events)
+
+
 def serve(host: str, port: int, store: Store, secret: str, feed: Feed | None = None):
-    feed = feed or make_feed(_cfg.load())
-    httpd = ThreadingHTTPServer((host, port), make_handler(store, secret, feed))
+    cfg = _cfg.load()
+    feed = feed or make_feed(cfg)
+    pipeline = make_pipeline(cfg, feed, store)
+    pipeline.sync()  # backfill captures saved while the daemon was down
+    httpd = ThreadingHTTPServer((host, port), make_handler(store, secret, feed, pipeline))
     httpd.daemon_threads = True
 
     def reaper():
