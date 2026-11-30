@@ -1,6 +1,6 @@
 # tether
 
-A browser userscript bridge to a backend, doing two jobs:
+A browser userscript bridge to a backend, doing three jobs:
 
 1. **Control** (`puppetd/`, `userscript/core.js`, `bin/puppet`) — automate a real,
    human-logged-in browser session from a CLI/UI. Documented below and in
@@ -12,7 +12,7 @@ A browser userscript bridge to a backend, doing two jobs:
    `puppet work --claude`, any script) pull items; the daemon runs no models. See
    [PIPELINE.md](./PIPELINE.md).
 
-Both run over **one userscript, one daemon, one secret**:
+All three run over **one userscript, one daemon, one secret**:
 
 ```
   puppet CLI  ──HTTP──▶  daemon (host)  ◀──HTTP──  userscript (browser tab)
