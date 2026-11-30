@@ -7,3 +7,5 @@ dist/
 
 # generated; carries the daemon secret
 puppet.user.js
+puppet-*.user.js
+_cache/

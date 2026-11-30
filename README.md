@@ -1,4 +1,19 @@
-# puppet
+# tether
+
+A browser userscript bridge to a backend, doing two jobs:
+
+1. **Control** (`puppetd/`, `userscript/core.js`, `bin/puppet`) — automate a real,
+   human-logged-in browser session from a CLI/UI. Documented below and in
+   [PUPPET.md](./PUPPET.md).
+2. **Feed** (`capture/`) — passively ship the raw HTML/content of pages you browse
+   to a collector, for offline fact/data extraction. See
+   [capture/README.md](./capture/README.md).
+
+They are currently two separate userscripts and two separate servers (puppet daemon
+on `:8787`, collector on `:8899`), brought together from `~/spaces/puppet` and
+`~/spaces/mid-life-crisis/bin` on buzz.
+
+## Control: puppet
 
 Drive a **real, human-logged-in browser tab** synchronously from a CLI —
 Selenium-for-the-hands, but with no webdriver / Marionette / CDP fingerprint.
