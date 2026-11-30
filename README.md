@@ -24,6 +24,27 @@ Both run over **one userscript, one daemon, one secret**:
 - Every request carries `X-Puppet-Secret`. The install URL carries it as `?k=` — the script
   embeds the secret, so it is never served without it. Get the URL from `puppet install`.
 
+## Driving it from an LLM (MCP)
+
+The daemon is also an MCP server at `/mcp` (streamable HTTP, same secret). `puppet daemon`
+prints the exact line; it is:
+
+```bash
+claude mcp add --transport http tether http://<host>:8787/mcp --header "X-Puppet-Secret: <secret>"
+```
+
+Tools: `browser_status`, `browser_navigate` (waits for the new page and reports where it
+landed), `browser_snapshot` (text + links + form controls with selectors), `browser_eval`,
+`browser_click`, `browser_fill`, `browser_wait_for`, `browser_pin`, `browser_history`,
+`feed_recent`, `feed_read`, `feed_rules_get`/`set`, `events`. The server's `instructions`
+teach the model the rules (one active tab, navigation, the human handles logins/CAPTCHAs);
+the same text is at `GET /info` for anything that doesn't speak MCP.
+
+**Navigation keeps the session.** A full page load replaces the script instance (new tab
+id). The old instance leaves its id behind on `pagehide`; the new one reports it as
+`X-Puppet-Prev`, and the daemon hands the driving session and any pin to it
+(`session.handoff` in the log). Clicks that navigate are covered the same way.
+
 ## Control: puppet
 
 Drive a **real, human-logged-in browser tab** synchronously from a CLI —
@@ -65,15 +86,18 @@ full design.
 |---|---|
 | `puppet js '<code>'` | eval in the active tab, `await` promises, return JSON (the only real verb) |
 | `puppet history last \| list \| get <id>` | the capture timeline (big HTML → file) |
-| `puppet click/goto/fill/wait` | sugar over `js` |
+| `puppet goto <url>` | navigate and wait for the new page; prints where it landed |
+| `puppet click/fill/wait` | sugar over `js` |
+| `puppet log [-f]` | the event log |
 | `puppet status` | is a tab connected, what URL |
 | `puppet feed [N]` | latest feed captures (see [FEED.md](./FEED.md)) |
 | `puppet daemon \| init \| install \| userscript` | lifecycle |
 
-**Locked semantics:** reads return through `js`; navigations are observed through
-the *next capture* (a click that navigates destroys the userscript mid-call, so
-you act, then `history last` to see where you landed). `js` supports `await` and
-times out with a clear error — it never hangs. Big payloads → file path.
+**Locked semantics:** reads return through `js`; `goto` blocks until the new page
+has attached and reports where it landed. A click that navigates destroys the
+userscript mid-call, but the session follows the page, so act, then `wait` for what
+you expect (or `history last`). `js` supports `await` and times out with a clear
+error — it never hangs. Big payloads → file path.
 
 ## Security
 

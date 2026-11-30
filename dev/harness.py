@@ -121,6 +121,23 @@ def run() -> bool:
         r2 = client.js("return await waitFor('#async-result').then(function(e){return e.textContent;})")
         check("waitFor resolves async content", r2.get("ok") and r2.get("value") == "loaded", r2)
 
+        # Full navigations replace the script instance; the session (and pin) must follow.
+        client.pin(client.status()["active_tab"])
+        before = client.status()["active_tab"]
+        nav = client.navigate(f"http://127.0.0.1:{fport}/other.html", timeout=15)
+        check("navigate re-attaches on the new page",
+              nav.get("ok") and nav.get("tab") != before and nav["url"].endswith("/other.html"), nav)
+        st = client.status()
+        check("pin followed the navigation", st.get("pinned") == nav.get("tab"), st)
+        r4 = client.js("return location.pathname")
+        check("next command reaches the new page", r4.get("value") == "/other.html", r4)
+
+        # A click that navigates (no navigate() call) must hand off too.
+        client.js("setTimeout(() => document.getElementById('back').click(), 50); return 1")
+        time.sleep(2.0)
+        r5 = client.js("return location.pathname")
+        check("click-driven navigation keeps the session", r5.get("value") == "/spa.html", r5)
+
         browser.close()
 
     # With no tab alive, js must time out with a clear error (never hang).

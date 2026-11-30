@@ -260,8 +260,9 @@
   $('code').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run($('code').value); } };
   $('go').onclick = () => {
     const u = $('url').value.trim(); if (!u) return;
-    // The page unloads mid-call, so the reply never comes back; the log shows the landing.
-    run(`setTimeout(() => { location.href = ${JSON.stringify(u)}; }, 50); return 'navigating';`, 10);
+    $('go').disabled = true;
+    post('/navigate', { url: u, timeout: 30 }).then(show, (e) => show({ ok: false, error: String(e) }))
+      .finally(() => { $('go').disabled = false; tick(); pollLog(); });
   };
   $('url').onkeydown = (e) => { if (e.key === 'Enter') $('go').click(); };
 
@@ -280,7 +281,7 @@
   $('pause').onclick = () => { paused = !paused; $('pause').classList.toggle('on', paused); if (!paused) drawLog(); };
 
   const short = (u) => { try { const x = new URL(u); return x.host + x.pathname + (x.search.length > 1 ? x.search.slice(0, 40) : ''); } catch (e) { return u || ''; } };
-  const TONE = { 'client.connect': 'ok', 'client.gone': 'mut', 'cmd.done': 'ok', 'cmd.timeout': 'bad',
+  const TONE = { 'client.connect': 'ok', 'session.handoff': 'info', 'navigate': 'info', 'client.gone': 'mut', 'cmd.done': 'ok', 'cmd.timeout': 'bad',
                  'cmd.late': 'warn', 'cmd.requeued': 'warn', 'auth.fail': 'bad', 'feed.saved': 'ok',
                  'feed.no-rule': 'warn', 'feed.error': 'bad', 'pin.stale': 'warn', 'daemon.start': 'info' };
 
@@ -289,6 +290,8 @@
     switch (e.kind) {
       case 'client.connect': return `${tab}${e.control ? 'control' : 'feed-only'} · v${esc(e.ver)} · ${esc(short(e.url))}`;
       case 'client.navigate': return `${tab}→ ${esc(short(e.url))}`;
+      case 'session.handoff': return `${tab}took over from <code>${esc(e.prev)}</code> (${esc(e.moved)}) — ${esc(e.why)}`;
+      case 'navigate': return `${tab}<span class="mut">by ${esc(e.by)}</span> → ${esc(short(e.url))}`;
       case 'client.gone': return `${tab}silent — closed or navigated away (${esc(short(e.url))})`;
       case 'cmd.queued': return `<span class="mut">by ${esc(e.by)}</span> <code>${esc(e.code)}</code>`;
       case 'cmd.done': return `${tab}<span class="mut">${e.ms} ms · by ${esc(e.by)}</span> ` +

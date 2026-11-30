@@ -13,6 +13,8 @@ Browser (userscript) side:
 
 CLI side:
   POST /js              {code, timeout} -> blocks, returns {ok, value|error}
+  POST /navigate        {url, timeout} -> blocks until the new page attached:
+                        {ok, tab, url (where it landed), title}
   GET  /status          liveness + last known url + feed summary
   GET  /pin?tab=ID
   GET  /history/last
@@ -26,13 +28,17 @@ CLI side:
 Callers may name themselves with ``X-Puppet-Client`` (cli, ui, mcp, ...) so the event
 log shows who issued each command.
 
+LLM side:
+  POST /mcp             MCP (streamable HTTP, JSON responses) — see mcp.py
+  GET  /info            how to drive it, as markdown (the MCP instructions + tool list)
+
 Install:
   GET  /?k=SECRET                 status + install/update page (live: tabs, script
                                   versions, feed rules, recent captures)
   GET  /tether.user.js?k=SECRET   the userscript, generated per request
 
-One secret authenticates everything: the ``X-Puppet-Secret`` header on every API
-request, or ``?k=`` on the two install routes (a browser following a link cannot send
+One secret authenticates everything: the ``X-Puppet-Secret`` header (or
+``Authorization: Bearer``) on every API request, or ``?k=`` on the two install routes (a browser following a link cannot send
 a header, and the script embeds the secret, so it must not be served without it).
 CORS is permissive so the dev harness (plain ``fetch`` from a fixture origin) works;
 that is safe because the daemon binds to one interface and requires the secret.
@@ -51,6 +57,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import config as _cfg
+from . import mcp as _mcp
 from . import userscript as _us
 from .feed import Feed
 from .store import Store
@@ -68,6 +75,8 @@ PAGE = Path(__file__).resolve().parent / "web" / "index.html"
 
 
 def make_handler(store: Store, secret: str, feed: Feed):
+    mcp_tools = _mcp.Tools(store, feed)
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -79,7 +88,8 @@ def make_handler(store: Store, secret: str, feed: Feed):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Headers",
                              "Content-Type, X-Puppet-Secret, X-Puppet-Tab, X-Puppet-Ver, "
-                             "X-Puppet-Visible, X-Puppet-Url, X-Puppet-Client")
+                             "X-Puppet-Visible, X-Puppet-Url, X-Puppet-Client, X-Puppet-Prev, "
+                             "Authorization, Mcp-Session-Id, Mcp-Protocol-Version")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
         def _raw(self, code: int, body: bytes, ctype: str):
@@ -104,6 +114,9 @@ def make_handler(store: Store, secret: str, feed: Feed):
 
         def _auth(self, qs=None) -> bool:
             got = self.headers.get("X-Puppet-Secret")
+            auth = self.headers.get("Authorization") or ""
+            if got is None and auth.lower().startswith("bearer "):
+                got = auth[7:].strip()
             if got is None and qs is not None:
                 got = (qs.get("k") or [None])[0]
             if not _cfg.secret_ok({"secret": secret}, got):
@@ -153,7 +166,8 @@ def make_handler(store: Store, secret: str, feed: Feed):
             if tab:
                 url = self._tab_url()
                 store.note_client(tab, url, self.headers.get("X-Puppet-Ver"),
-                                  _cfg.control_scoped(c, url))
+                                  _cfg.control_scoped(c, url),
+                                  prev=self.headers.get("X-Puppet-Prev"))
 
         def _trace(self):
             if not TRACE:
@@ -195,6 +209,16 @@ def make_handler(store: Store, secret: str, feed: Feed):
             if not self._auth():
                 return
             self._note_client(c)
+            if path == "/mcp":
+                # No server-initiated stream; the spec allows 405 here.
+                self.send_response(405)
+                self._cors()
+                self.send_header("Allow", "POST")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path == "/info":
+                return self._raw(200, _mcp.info_markdown().encode(), "text/markdown; charset=utf-8")
             if path == "/config":
                 url = self._tab_url()
                 self._send(200, {"control": _cfg.control_scoped(c, url),
@@ -267,6 +291,12 @@ def make_handler(store: Store, secret: str, feed: Feed):
                 return
             path = urlparse(self.path).path
             self._note_client(_cfg.load())
+            if path == "/mcp":
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > MAX_BODY:
+                    return self._send(413, {"error": "too large"})
+                code, out = _mcp.handle(self.rfile.read(n) if n else b"", mcp_tools)
+                return self._send(code, out)
             try:
                 body = self._read_json()
             except Exception as e:
@@ -277,6 +307,10 @@ def make_handler(store: Store, secret: str, feed: Feed):
                 timeout = float(body.get("timeout", 30))
                 self._send(200, store.enqueue(code, timeout,
                                               by=self.headers.get("X-Puppet-Client")))
+            elif path == "/navigate":
+                self._send(200, store.navigate(str(body.get("url") or ""),
+                                               float(body.get("timeout", 30)),
+                                               by=self.headers.get("X-Puppet-Client")))
             elif path == "/capture":
                 if not self._control_ok(_cfg.load()):
                     return

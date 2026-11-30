@@ -128,6 +128,9 @@ def cmd_daemon(rest):
           f"{len(feed.rules().get('sites') or [])} sites)")
     print(f"  page:       {_install_url(cfg).replace('/tether.user.js?', '/?')}")
     print(f"  install:    {_install_url(cfg)}")
+    mcp = _install_url(cfg).split("/tether.user.js")[0] + "/mcp"
+    print(f"  mcp:        claude mcp add --transport http tether {mcp} "
+          f"--header \"X-Puppet-Secret: {cfg['secret']}\"")
     try:
         daemon.serve(host, cfg["port"], store, cfg["secret"], feed)
     except KeyboardInterrupt:
@@ -187,12 +190,11 @@ def cmd_fill(rest):
 
 
 def cmd_goto(rest):
-    url = rest[0]
-    code = f"location.href={_q(url)};return true;"
-    _run_js(
-        code, 5,
-        nowait_hint=f"navigating to {url} — run `puppet history last` to see where you landed",
-    )
+    timeout, rest = _opt(rest, "--timeout", "30")
+    res = client.navigate(rest[0], float(timeout))
+    out(res)
+    if not res.get("ok"):
+        sys.exit(1)
 
 
 def cmd_wait(rest):

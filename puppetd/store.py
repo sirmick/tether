@@ -92,6 +92,7 @@ class Store:
             (self.hist_dir / fname).write_text(html or "", encoding="utf-8")
             entry = {
                 "id": cid,
+                "tabid": tabid,
                 "url": url,
                 "ts": ts,
                 "tab": tab,
@@ -103,6 +104,7 @@ class Store:
             self._save_index()
             self.events.emit("history.capture", tab=tabid, id=cid, url=url, title=title,
                              bytes=entry["bytes"])
+            self._cond.notify_all()  # navigate() waits on the landing capture
             self._status = {"url": url, "tab": tab, "title": title, "ts": ts}
             self._last_seen = time.time()
             return entry
@@ -126,7 +128,8 @@ class Store:
     def _note_tab(self, tabid, visible, url, now):
         t = self._tabs.get(tabid)
         if t is None:
-            t = {"visible_ts": 0.0, "last_seen": 0.0, "url": None, "last_cmd": 0.0}
+            t = {"visible_ts": 0.0, "last_seen": 0.0, "url": None, "last_cmd": 0.0,
+                 "first_seen": now}
             self._tabs[tabid] = t
         t["last_seen"] = now
         if url:
@@ -134,10 +137,43 @@ class Store:
         if visible:
             t["visible_ts"] = now
 
-    def note_client(self, tabid, url, ver, control):
+    def _handoff(self, old, new, now, why):
+        """Move the driving session from a page that unloaded to its successor.
+
+        A navigation replaces the script instance (new tab id). Without this the
+        session stays with the dead id until it ages out — or worse, fails over to
+        some other tab — and the next read hits the wrong page.
+        """
+        o = self._tabs.get(old)
+        if o is None or new == old:
+            return False
+        n = self._tabs.setdefault(new, {"visible_ts": 0.0, "last_seen": now, "url": None,
+                                        "last_cmd": 0.0, "first_seen": now})
+        moved = []
+        if self._pinned == old:
+            self._pinned = new
+            moved.append("pin")
+        driven = max(self._tabs.items(), key=lambda kv: kv[1]["last_cmd"])[0]
+        if driven == old and o["last_cmd"] > 0:
+            n["last_cmd"] = max(n["last_cmd"], now)
+            moved.append("session")
+        if not moved:
+            return False
+        n["visible_ts"] = max(n["visible_ts"], o["visible_ts"])
+        o["last_cmd"] = 0.0
+        o["last_seen"] = 0.0          # retire it: it will never poll again
+        if old in self._clients:
+            self._clients[old]["gone"] = True
+        self.events.emit("session.handoff", tab=new, prev=old, moved=",".join(moved), why=why)
+        self._cond.notify_all()
+        return True
+
+    def note_client(self, tabid, url, ver, control, prev=None):
         if not tabid:
             return
         with self._cond:
+            if control and prev and tabid not in self._tabs and prev in self._tabs:
+                self._handoff(prev, tabid, time.time(), "page reported its predecessor")
             prev = self._clients.get(tabid)
             self._clients[tabid] = {"url": url, "ver": ver, "control": bool(control),
                                     "last_seen": time.time(), "gone": False,
@@ -354,6 +390,51 @@ class Store:
                     return None
                 # Wake at least every second to re-evaluate which tab is active.
                 self._cond.wait(min(remaining, 1.0))
+
+    def navigate(self, url: str, timeout: float = 30, by: str | None = None) -> dict:
+        """Navigate the active tab and block until the new page has attached.
+
+        Returns where it actually landed (redirects included) and the tab id now
+        holding the session.
+        """
+        t0 = time.time()
+        deadline = t0 + timeout
+        with self._cond:
+            start = self._active_tab(t0)
+            mark = len(self._history)
+        if not start:
+            return {"ok": False, "error": "no control tab connected"}
+        code = f"setTimeout(() => {{ location.href = {json.dumps(url)}; }}, 50); return true;"
+        r = self.enqueue(code, min(10.0, timeout), by=by)
+        if not r.get("ok"):
+            return r
+        self.events.emit("navigate", tab=start, url=url, by=by or "api")
+        target = url.split("#")[0]
+        with self._cond:
+            while True:
+                now = time.time()
+                act = self._active_tab(now)
+                fresh = [e for e in self._history[mark:] if e.get("tabid") == act]
+                if act and act != start and fresh:
+                    e = fresh[-1]
+                    return {"ok": True, "tab": act, "url": e["url"], "title": e.get("title"),
+                            "ms": round((now - t0) * 1000)}
+                # Hash-only change: same document, same script instance.
+                if act == start and fresh and fresh[-1]["url"] == url and "#" in url                         and fresh[-1]["url"].split("#")[0] == target:
+                    return {"ok": True, "tab": act, "url": url, "title": fresh[-1].get("title"),
+                            "ms": round((now - t0) * 1000)}
+                # Fallback when the predecessor note was lost (storage write raced the
+                # unload): after a beat, a single brand-new control tab is the successor.
+                if act == start and now - t0 > 3:
+                    new = [tid for tid, t in self._tabs.items()
+                           if t.get("first_seen", 0) > t0 and tid != start]
+                    if len(new) == 1:
+                        self._handoff(start, new[0], now, "only new tab after navigate")
+                        continue
+                if now >= deadline:
+                    return {"ok": False, "tab": act,
+                            "error": f"navigation to {url} did not re-attach within {timeout}s"}
+                self._cond.wait(min(0.5, deadline - now))
 
     def requeue(self, cmd: dict) -> None:
         """Undo a poll() hand-off whose response never reached the browser."""

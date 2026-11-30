@@ -38,6 +38,25 @@ function __puppetStart(cfg) {
   const VER = (typeof GM_info !== 'undefined' && GM_info.script) ? GM_info.script.version : 'dev';
   const TABID = Math.random().toString(36).slice(2, 8);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // Session continuity across navigations: a full page load replaces this script
+  // instance (new TABID). On unload we leave our id behind; the next instance in
+  // this browser picks it up within a few seconds and reports it as X-Puppet-Prev,
+  // so the daemon can hand the driving session (and any pin) to the new page.
+  // GM storage is invisible to the page; dev (no GM) uses sessionStorage.
+  const PREV_KEY = 'tether_prev';
+  const gmStore = typeof GM_setValue === 'function' && typeof GM_getValue === 'function';
+  let PREV = '';
+  try {
+    const raw = gmStore ? GM_getValue(PREV_KEY, '') : sessionStorage.getItem(PREV_KEY);
+    const p = raw ? JSON.parse(raw) : null;
+    if (p && p.id !== TABID && Date.now() - p.ts < 15000) PREV = p.id;
+    if (p) { gmStore ? GM_setValue(PREV_KEY, '') : sessionStorage.removeItem(PREV_KEY); }
+  } catch (e) {}
+  window.addEventListener('pagehide', () => {
+    const v = JSON.stringify({ id: TABID, ts: Date.now() });
+    try { gmStore ? GM_setValue(PREV_KEY, v) : sessionStorage.setItem(PREV_KEY, v); } catch (e) {}
+  });
   console.log('[tether] transport:', useGM ? 'GM_xmlhttpRequest' : 'fetch', '| version', VER, '| tab', TABID);
 
   // ---- transport shim (the ~5 lines that differ dev vs prod) ----------------
@@ -51,6 +70,7 @@ function __puppetStart(cfg) {
       'X-Puppet-Visible': String(document.visibilityState === 'visible'),
       'X-Puppet-Url': location.href,
     };
+    if (PREV) headers['X-Puppet-Prev'] = PREV;
     if (body) headers['Content-Type'] = 'application/json';
     const data = body ? JSON.stringify(body) : null;
     const parse = (t) => { try { return t ? JSON.parse(t) : null; } catch (e) { return null; } };

@@ -283,6 +283,90 @@ def test_late_result_is_not_kept():
     assert "nobody-waiting" not in store._results
 
 
+def _rpc(method, params=None, id_=1, secret=None, bearer=False):
+    import json
+    import urllib.error
+    import urllib.request
+
+    from puppetd import config
+
+    cfg = config.load()
+    msg = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+    if id_ is not None:
+        msg["id"] = id_
+    req = urllib.request.Request(f"http://127.0.0.1:{cfg['port']}/mcp", method="POST",
+                                 data=json.dumps(msg).encode())
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Accept", "application/json, text/event-stream")
+    sec = secret or cfg["secret"]
+    req.add_header(*(("Authorization", f"Bearer {sec}") if bearer else ("X-Puppet-Secret", sec)))
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            raw = r.read()
+            return r.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+def _call(tool, **args):
+    import json
+    st, r = _rpc("tools/call", {"name": tool, "arguments": args})
+    res = r["result"]
+    text = res["content"][0]["text"]
+    try:
+        return res["isError"], json.loads(text)
+    except ValueError:
+        return res["isError"], text
+
+
+def test_mcp_handshake_and_tools():
+    store = _start()
+    st, r = _rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                "clientInfo": {"name": "t", "version": "0"}}, bearer=True)
+    assert st == 200 and r["result"]["protocolVersion"] == "2025-06-18", r
+    assert "one tab receives commands" in r["result"]["instructions"]
+    assert _rpc("notifications/initialized", id_=None)[0] == 202
+    assert _rpc("tools/list", secret="nope")[0] == 401
+    names = [t["name"] for t in _rpc("tools/list")[1]["result"]["tools"]]
+    assert {"browser_navigate", "browser_snapshot", "feed_read", "events"} <= set(names), names
+    assert _rpc("nope/nope")[1]["error"]["code"] == -32601
+
+    stop = threading.Event()
+    threading.Thread(target=_fake_browser, args=(store, {"return 6*7": 42}, stop), daemon=True).start()
+    err, v = _call("browser_eval", code="return 6*7")
+    stop.set()
+    assert not err and v == 42, v
+    err, v = _call("browser_eval", code="x", nonsense=1)
+    assert err and "bad arguments" in v, v
+    done = [e for e in store.events.since(0) if e["kind"] == "cmd.done"]
+    assert done and done[-1]["by"] == "mcp", done
+
+
+def test_mcp_feed_tools():
+    _start()
+    from puppetd import config
+
+    _set_rules(FB_RULES)
+    secret = config.load()["secret"]
+    page = {"url": "https://www.facebook.com/marketplace/item/9", "title": "Porsche 911",
+            "textHash": "z", "html": "<html><head><script>var x=1</script></head><body>"
+                                     "<h1>Porsche 911</h1><p>$45,000 &amp; clean</p></body></html>"}
+    saved = _http("POST", "/feed", page, secret)[1]
+    err, recent = _call("feed_recent", site="fb")
+    assert not err and recent[-1]["file"] == saved["file"], recent
+    err, doc = _call("feed_read", file=saved["file"])
+    assert not err and "$45,000 & clean" in doc["content"] and "var x" not in doc["content"], doc
+    err, v = _call("feed_read", file="../../etc/passwd")
+    assert err, v
+    err, v = _call("feed_rules_set", rules={"sites": [{"name": "x"}]})
+    assert err and "hostSuffix" in v, v
+    err, v = _call("feed_rules_set", rules={**FB_RULES, "sites": FB_RULES["sites"] + [
+        {"name": "cl", "hostSuffix": "craigslist.org"}]})
+    assert not err and v["sites"] == ["fb", "cl"], v
+    st, info = _http("GET", "/info", secret=secret)
+    assert st == 200 and "browser_navigate" in info, st
+
+
 def _main():
     failures = 0
     for name, fn in list(globals().items()):

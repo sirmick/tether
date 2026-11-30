@@ -80,3 +80,7 @@ def feed_recent(n: int = 20):
 def events(since: int = 0, n: int = 200, kinds: str = ""):
     from urllib.parse import quote
     return _req("GET", f"/events?since={int(since)}&n={int(n)}&kind={quote(kinds)}")
+
+
+def navigate(url: str, timeout: float = 30):
+    return _req("POST", "/navigate", {"url": url, "timeout": timeout}, timeout=timeout + 5)
