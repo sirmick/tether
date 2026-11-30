@@ -3,6 +3,11 @@
 Shared by the CLI (`puppet userscript`) and the daemon's `/tether.user.js` route,
 so installing-from-URL and printing-to-file always agree.
 
+Scope is enforced twice. `@match` keeps the browser from injecting the script anywhere else,
+and the same allowlist is baked into the script (`allow`), checked before every request: if a
+stale install runs wider than the current lists — @match only changes when the script is
+updated — it still sends nothing from pages that aren't on them.
+
 One script carries both channels — control (eval commands) and feed (raw page
 capture). `@match` is the union of the control globs and the feed rules' hosts; the
 daemon decides per URL which channel is live (see /config), so adding a feed rule for
@@ -57,14 +62,25 @@ def stable_version(content: str, state_path: Path | None) -> str:
     return state["version"]
 
 
-def build(daemon_url: str, secret, match="*://*/*", feed_hosts=(),
+# With nothing allowed the script must still have a @match; this one can never match.
+NOWHERE = "*://tether.invalid/*"
+
+
+def build(daemon_url: str, secret, match=(), feed_scopes=(),
           version: str | None = None, state_path: Path | None = None) -> str:
     daemon_url = daemon_url.rstrip("/")
     connect_host = daemon_url.split("//", 1)[-1].split("/")[0].split(":")[0]
-    cfg_js = json.dumps({"daemon": daemon_url, "secret": secret, "scope": "*"})
     # `match` may be a single glob or a list — emit one @match line per entry.
-    matches = list(match) if isinstance(match, (list, tuple)) else [match]
-    matches += [m for m in feed_matches(feed_hosts) if m not in matches]
+    control = list(match) if isinstance(match, (list, tuple)) else [match]
+    # Feed scopes: {host, path}. @match covers the whole host (an SPA can route into the feed
+    # path without a page load, and the script must already be there); the baked allowlist
+    # keeps the path, so nothing is sent from the rest of the site.
+    feeds = [s if isinstance(s, dict) else {"host": s, "path": "/"} for s in feed_scopes]
+    hosts = list(dict.fromkeys(f["host"] for f in feeds))
+    matches = control + [m for m in feed_matches(hosts) if m not in control]
+    allow = {"globs": control, "feeds": feeds}
+    cfg_js = json.dumps({"daemon": daemon_url, "secret": secret, "scope": "*", "allow": allow})
+    matches = matches or [NOWHERE]
     match_lines = "\n".join(f"// @match        {m}" for m in matches)
     url = install_url(daemon_url, secret)
     header = f"""// ==UserScript==
@@ -88,7 +104,7 @@ def build(daemon_url: str, secret, match="*://*/*", feed_hosts=(),
     body = header + f"\nwindow.__PUPPET_CFG = {cfg_js};\n\n" + CORE.read_text()
     # Hash what the script *does* (code, scope, secret), not the address it was fetched
     # from — otherwise installing via localhost and via the LAN IP would flip-flop it.
-    key = json.dumps([CORE.read_text(), matches, secret])
+    key = json.dumps([CORE.read_text(), matches, allow, secret])
     version = version or stable_version(key, state_path)
     return body.replace("__VERSION__", version, 1)
 

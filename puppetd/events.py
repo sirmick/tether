@@ -74,6 +74,40 @@ class EventLog:
                    and (not kinds or any(e["kind"].startswith(k) for k in kinds))]
         return out[-limit:]
 
+    def purge(self, drop, apply: bool = False) -> int:
+        """Remove events for which drop(event) is true, from memory and from disk (both the
+        live file and the rotated one). Ids are kept, so tailing cursors stay valid."""
+        with self._lock:
+            n = sum(1 for e in self._buf if drop(e))
+            if not apply:
+                n_disk = 0
+                for path in (self.path, self.path.with_suffix(".jsonl.1")):
+                    if path.exists():
+                        for line in path.open():
+                            try:
+                                n_disk += bool(drop(json.loads(line)))
+                            except ValueError:
+                                pass
+                return max(n, n_disk)
+            self._buf = deque((e for e in self._buf if not drop(e)), maxlen=MEMORY)
+            total = 0
+            for path in (self.path, self.path.with_suffix(".jsonl.1")):
+                if not path.exists():
+                    continue
+                kept = []
+                for line in path.open():
+                    try:
+                        if drop(json.loads(line)):
+                            total += 1
+                            continue
+                    except ValueError:
+                        pass
+                    kept.append(line)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text("".join(kept))
+                tmp.replace(path)
+            return max(n, total)
+
     def last_id(self) -> int:
         with self._lock:
             return self._next - 1

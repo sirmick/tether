@@ -43,6 +43,7 @@ def run() -> bool:
 
     cfg = config.ensure()
     cfg["host"], cfg["port"] = "127.0.0.1", free_port()
+    cfg["match"] = ["*://127.0.0.1:*/*"]   # control is opt-in; opt the fixture origin in
     config.save(cfg)
     # One feed rule: only the SPA's /page2 route, so the check below also proves
     # the rule is re-resolved on a pushState route change.
@@ -137,6 +138,20 @@ def run() -> bool:
         time.sleep(2.0)
         r5 = client.js("return location.pathname")
         check("click-driven navigation keeps the session", r5.get("value") == "/spa.html", r5)
+
+        # Fail-closed scope: a page whose baked-in allowlist doesn't cover it sends nothing at all,
+        # whatever @match let it run on (a stale install).
+        seen = []
+        off = browser.new_page()
+        off.on("request", lambda r: seen.append(r.url) if f":{cfg['port']}/" in r.url else None)
+        off.add_init_script("window.__PUPPET_CFG = %s;" % json.dumps({
+            "daemon": f"http://127.0.0.1:{cfg['port']}", "secret": cfg["secret"],
+            "allow": {"globs": ["*://*.carfax.com/*"],
+                      "feeds": [{"host": "127.0.0.1", "path": "/marketplace"}]}}))
+        off.add_init_script(core)
+        off.goto(fixture_url)
+        time.sleep(2.0)
+        check("an off-allowlist page makes no daemon requests", seen == [], seen)
 
         browser.close()
 

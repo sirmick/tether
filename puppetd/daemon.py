@@ -22,6 +22,8 @@ CLI side:
   GET  /history/get?id=N
   GET  /feed/index      the feed manifest (JSON lines)
   GET  /feed/recent?n=N
+  POST /pause {on: bool}   the kill switch: while on, nothing is driven, captured or logged
+  POST /purge {apply?}     drop history + events from pages no longer in scope (dry run first)
   GET  /events?since=ID&n=N&kind=a,b   the event log (clients, commands, captures,
                         feed, pins, auth failures); `since` is a cursor for tailing
 
@@ -168,16 +170,28 @@ def make_handler(store: Store, secret: str, feed: Feed, pipeline: Pipeline):
             return f"http://{c.get('host', '127.0.0.1')}:{c.get('port', 8787)}"
 
         def _script(self, c) -> str:
-            return _us.build(self._daemon_url(c), secret, c.get("match", "*://*/*"),
-                             feed.host_suffixes(), state_path=store.root / "script.json")
+            return _us.build(self._daemon_url(c), secret, _cfg.control_globs(c),
+                             feed.scopes(), state_path=store.root / "script.json")
+
+        def _in_scope(self, c, url) -> bool:
+            return _cfg.control_scoped(c, url) or feed.resolve(url) is not None
 
         def _note_client(self, c):
+            # Off-list pages (a stale script with a wider @match) are not recorded at all — not
+            # as clients, not in the event log. Neither is anything while paused.
             tab = self.headers.get("X-Puppet-Tab")
-            if tab:
-                url = self._tab_url()
+            url = self._tab_url()
+            if tab and not _cfg.paused() and self._in_scope(c, url):
                 store.note_client(tab, url, self.headers.get("X-Puppet-Ver"),
                                   _cfg.control_scoped(c, url),
                                   prev=self.headers.get("X-Puppet-Prev"))
+
+        def _browser_ok(self) -> bool:
+            """Gate for the browser-facing routes while the kill switch is on."""
+            if _cfg.paused():
+                self._send(403, {"error": "paused"})
+                return False
+            return True
 
         def _trace(self):
             if not TRACE:
@@ -231,10 +245,14 @@ def make_handler(store: Store, secret: str, feed: Feed, pipeline: Pipeline):
                 return self._raw(200, _mcp.info_markdown().encode(), "text/markdown; charset=utf-8")
             if path == "/config":
                 url = self._tab_url()
+                if _cfg.paused() or not self._in_scope(c, url):
+                    # Idle: no control, no feed. `paused` lets the page say why.
+                    return self._send(200, {"control": False, "paused": _cfg.paused(),
+                                            "feed": {**feed.client_config(None), "site": None}})
                 self._send(200, {"control": _cfg.control_scoped(c, url),
                                  "feed": feed.client_config(url)})
             elif path == "/poll":
-                if not self._control_ok(c):
+                if not self._browser_ok() or not self._control_ok(c):
                     return
                 cmd = store.poll(
                     POLL_TIMEOUT,
@@ -263,6 +281,9 @@ def make_handler(store: Store, secret: str, feed: Feed, pipeline: Pipeline):
                               "sites": feed.rules().get("sites") or []}
                 st["script"] = {"version": _us.version_of(self._script(c))}
                 st["clients"] = store.clients()
+                st["paused"] = _cfg.paused()
+                st["control_everywhere"] = _cfg.everywhere(_cfg.control_globs(c))
+                st["control_globs"] = _cfg.control_globs(c)
                 self._send(200, st)
             elif path == "/history/last":
                 self._send(200, store.history_last())
@@ -329,6 +350,17 @@ def make_handler(store: Store, secret: str, feed: Feed, pipeline: Pipeline):
             except Exception as e:
                 self._send(400, {"error": f"bad json: {e}"})
                 return
+            if path in ("/capture", "/feed", "/result") and not self._browser_ok():
+                return
+            if path == "/pause":
+                on = bool(body.get("on", True))
+                _cfg.set_paused(on)
+                store.events.emit("pause" if on else "resume", by=self.headers.get("X-Puppet-Client"))
+                return self._send(200, {"paused": on})
+            if path == "/purge":
+                c2 = _cfg.load()
+                return self._send(200, store.purge(lambda url: self._in_scope(c2, url),
+                                                   apply=bool(body.get("apply"))))
             if path == "/js":
                 code = body.get("code", "")
                 timeout = float(body.get("timeout", 30))

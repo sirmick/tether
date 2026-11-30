@@ -107,12 +107,23 @@ error — it never hangs. Big payloads → file path.
 
 ## Security
 
-The daemon runs arbitrary JS in a logged-in browser, so: it binds to one
-interface (default `127.0.0.1`), requires the secret on every request (header, or
-`?k=` on the install routes), compares it in constant time, and only enables eval on
-the `match` globs — feed-only sites are never driven. Captured HTML carries
-session PII — it stays under `~/.puppet/` (or wherever `feed.dir` points). For a LAN browser, set `host` in
-`~/.puppet/config.json` to the daemon's LAN IP (never the public interface).
+The daemon runs arbitrary JS in a logged-in browser, and the feed sees what you browse, so scope
+is **opt-in and fail-closed**:
+
+- **Nothing by default.** `match` (control) starts empty and there are no feed rules: the generated
+  script's `@match` can't match anything, so it injects nowhere until you list sites.
+- **Two fences.** `@match` keeps the browser from injecting elsewhere; the same allowlist (control
+  globs + feed `{host, path}`) is baked into the script and checked before *every* request. A stale
+  install whose `@match` is wider than today's lists still sends nothing from other pages — and
+  the daemon records nothing (no client, no log line) for a URL outside scope either.
+- **Kill switches.** Per browser: *⏸ Pause tether* in the Violentmonkey menu — every tab goes silent
+  at once, no requests at all. Everywhere: **Pause all** on the status page, or `puppet pause` /
+  `puppet resume` — nothing is driven, captured or logged.
+- **Purge.** After narrowing scope, the status page offers to delete what was recorded from pages
+  now outside it (`puppet purge` dry-runs, `--apply` deletes).
+- The secret is required on every request (header, or `?k=` on the install routes) and compared
+  in constant time. Bind to one interface; captured HTML carries session PII and stays under
+  `~/.puppet/` (or wherever `feed.dir` points).
 
 ## Development
 

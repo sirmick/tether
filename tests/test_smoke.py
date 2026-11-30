@@ -245,7 +245,8 @@ def test_clients_report_their_version():
         req.add_header(k, v)
     json.loads(urllib.request.urlopen(req, timeout=5).read())
     cl = client.status()["clients"]
-    assert cl and cl[0]["tab"] == "t1" and cl[0]["ver"] == "0.2.1" and cl[0]["control"] is True, cl
+    # In scope via the feed rule; not driveable (control is opt-in, and nothing is opted in).
+    assert cl and cl[0]["tab"] == "t1" and cl[0]["ver"] == "0.2.1" and cl[0]["control"] is False, cl
     # A feed-only tab must not become the routing target.
     assert client.status()["active_tab"] is None
 
@@ -501,6 +502,114 @@ def test_exec_worker():
     assert st["extract"]["pending"] == 1, st      # first failure -> retry, not failed
     fails = _pl("GET", "/pipeline/failures?stage=extract")[1]["failures"]
     assert fails == [], fails
+
+
+def _browser(path, url, tab="tb", method="GET", body=None):
+    """A request as the userscript makes it: secret + tab id + the page's URL."""
+    import json
+    import urllib.error
+    import urllib.request
+
+    from puppetd import config
+
+    cfg = config.load()
+    req = urllib.request.Request(f"http://127.0.0.1:{cfg['port']}{path}", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    for k, v in {"X-Puppet-Secret": cfg["secret"], "X-Puppet-Tab": tab, "X-Puppet-Ver": "1",
+                 "X-Puppet-Url": url, "Content-Type": "application/json"}.items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+def test_nothing_is_in_scope_by_default():
+    _start()
+    from urllib.parse import quote
+
+    from puppetd import client, config
+
+    secret = config.load()["secret"]
+    js = _http("GET", f"/tether.user.js?k={quote(secret)}")[1]
+    matches = [l for l in js.splitlines() if l.startswith("// @match")]
+    assert matches == ["// @match        *://tether.invalid/*"], matches
+    assert '"allow": {"globs": [], "feeds": []}' in js
+    st, conf = _browser("/config", "https://www.reddit.com/r/x")
+    assert st == 200 and conf["control"] is False and conf["feed"]["site"] is None, conf
+    assert client.status()["clients"] == []          # an off-list page leaves no trace
+    assert not any(e.get("url") for e in client.events()["events"])
+
+
+def test_off_list_pages_are_not_recorded():
+    _start()
+    from puppetd import client, config
+
+    cfg = config.load()
+    cfg["match"] = ["*://*.carfax.com/*"]
+    config.save(cfg)
+    _browser("/config", "https://www.carfax.com/vdp/1", tab="good")
+    _browser("/config", "https://duckduckgo.com/?q=secret", tab="bad")
+    st, _ = _browser("/capture", "https://duckduckgo.com/?q=secret", tab="bad", method="POST",
+                     body={"url": "https://duckduckgo.com/?q=secret", "html": "<p>x</p>"})
+    assert st == 403
+    tabs = [c["tab"] for c in client.status()["clients"]]
+    assert tabs == ["good"], tabs
+    assert "duckduckgo" not in json_dumps(client.events()["events"])
+
+
+def json_dumps(x):
+    import json
+    return json.dumps(x)
+
+
+def test_pause_is_a_kill_switch():
+    store = _start()
+    from puppetd import client, config
+
+    cfg = config.load()
+    cfg["match"] = ["*://*.carfax.com/*"]
+    config.save(cfg)
+    _set_rules(FB_RULES)
+    assert _http("POST", "/pause", {"on": True}, cfg["secret"])[1] == {"paused": True}
+    st, conf = _browser("/config", "https://www.carfax.com/vdp/1")
+    assert conf["control"] is False and conf["paused"] is True, conf
+    assert _browser("/poll", "https://www.carfax.com/vdp/1")[0] == 403
+    page = {"url": "https://www.facebook.com/marketplace/item/1", "textHash": "a", "html": "<p>porsche</p>"}
+    assert _browser("/feed", page["url"], method="POST", body=page)[0] == 403
+    assert client.status()["paused"] is True and client.status()["clients"] == []
+    _http("POST", "/pause", {"on": False}, cfg["secret"])
+    assert _browser("/feed", page["url"], method="POST", body=page)[1]["status"] == "saved"
+    kinds = [e["kind"] for e in store.events.since(0)]
+    assert "pause" in kinds and "resume" in kinds
+
+
+def test_purge_forgets_out_of_scope_pages():
+    store = _start()
+    from puppetd import client, config
+
+    cfg = config.load()
+    cfg["match"] = ["*://*/*"]                        # the old, too-wide default
+    config.save(cfg)
+    for tab, url in [("a", "https://www.carfax.com/vdp/1"), ("b", "https://www.reddit.com/r/x")]:
+        _browser("/config", url, tab=tab)
+        store.add_capture(url, "t", "x", "<html>page</html>", "T", tabid=None)
+    store.events.emit("client.navigate", tab="b", url="https://www.reddit.com/r/y")
+    cfg["match"] = ["*://*.carfax.com/*"]             # narrow it...
+    config.save(cfg)
+    dry = _http("POST", "/purge", {}, cfg["secret"])[1]
+    assert dry["applied"] is False and dry["history"] == 1 and dry["hosts"] == ["www.reddit.com"], dry
+    assert len(store.history_list()) == 2             # dry run changed nothing
+    files = [e["file"] for e in store.history_list()]
+    res = _http("POST", "/purge", {"apply": True}, cfg["secret"])[1]
+    assert res["applied"] and res["history"] == 1 and res["events"] >= 2, res
+    left = store.history_list()
+    assert [e["url"] for e in left] == ["https://www.carfax.com/vdp/1"], left
+    assert not Path(files[1]).exists() and Path(files[0]).exists()
+    assert "reddit" not in json_dumps(client.events()["events"])
+    assert "reddit" not in json_dumps(client.status()["clients"])
+    assert "reddit" not in store.events.path.read_text()
 
 
 def _main():

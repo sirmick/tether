@@ -95,8 +95,33 @@ def pipeline_paths(cfg: dict) -> tuple[Path, Path]:
 
 
 def control_globs(cfg: dict) -> list[str]:
-    m = cfg.get("match", "*://*/*")
+    """Sites the control channel may drive. Empty by default: nothing is driven, and the
+    script injects nowhere, until a site is opted in. (It used to default to *://*/* —
+    every page in the browser — which is how a stale install ended up reporting every tab.)"""
+    m = cfg.get("match", [])
     return [m] if isinstance(m, str) else list(m or [])
+
+
+def everywhere(globs: list[str]) -> bool:
+    return any(g in ("*://*/*", "<all_urls>", "*") for g in globs)
+
+
+# ── the kill switch ──────────────────────────────────────────────────────────────────────────
+def pause_path() -> Path:
+    return root() / "PAUSED"
+
+
+def paused() -> bool:
+    """Daemon-wide pause: while set, no tab is driven and nothing is captured or logged."""
+    return pause_path().exists()
+
+
+def set_paused(on: bool) -> None:
+    if on:
+        root().mkdir(parents=True, exist_ok=True)
+        pause_path().write_text("paused\n")
+    else:
+        pause_path().unlink(missing_ok=True)
 
 
 def control_scoped(cfg: dict, url: str | None) -> bool:

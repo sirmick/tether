@@ -29,6 +29,8 @@ HELP = """puppet — drive a logged-in browser tab from the CLI, and feed raw pa
   puppet install                        print the userscript install URL (the status
                                         page is the same URL at / instead)
   puppet userscript [--daemon URL]      print the .user.js to install in Firefox
+  puppet pause | resume                 the kill switch: nothing driven, captured or logged
+  puppet purge [--apply]                forget pages recorded outside the current scope
 
   puppet js '<code>'                    eval JS in the active tab, return JSON
   puppet click <selector>               click first match
@@ -131,7 +133,12 @@ def cmd_daemon(rest):
     store = Store(config.root())
     feed = daemon.make_feed(cfg, desktop_notify=notify or None)
     print(f"puppet daemon on http://{host}:{cfg['port']}  (home: {config.root()})")
-    print(f"  control on: {', '.join(config.control_globs(cfg))}")
+    globs = config.control_globs(cfg)
+    print(f"  control on: {', '.join(globs) or '(nothing — add sites to \"match\" in the config)'}")
+    if config.everywhere(globs):
+        print("  WARNING:    control is enabled on EVERY site; list only the sites you mean in \"match\"")
+    if config.paused():
+        print("  PAUSED:     nothing is driven or captured until `puppet resume`")
     print(f"  feed:       {feed.root}  (rules: {feed.rules_path}, "
           f"{len(feed.rules().get('sites') or [])} sites)")
     print(f"  page:       {_install_url(cfg).replace('/tether.user.js?', '/?')}")
@@ -159,12 +166,12 @@ def cmd_userscript(rest):
     cfg = config.require()
     adv = cfg.get("advertise") or cfg["host"]
     daemon_url, rest = _opt(rest, "--daemon", f"http://{adv}:{cfg['port']}")
-    match, rest = _opt(rest, "--match", cfg.get("match", "*://*/*"))
+    match, rest = _opt(rest, "--match", cfg.get("match", []))
     if match != cfg.get("match"):
         cfg["match"] = match
         config.save(cfg)
     print(userscript.build(daemon_url, cfg["secret"], match,
-                           daemon.make_feed(cfg).host_suffixes()))
+                           daemon.make_feed(cfg).scopes()))
 
 
 def cmd_js(rest):
@@ -325,6 +332,10 @@ def main(argv=None):
             cmd_init()
         elif cmd == "install":
             print(_install_url(config.require()))
+        elif cmd in ("pause", "resume"):
+            out(client._req("POST", "/pause", {"on": cmd == "pause"}))
+        elif cmd == "purge":
+            out(client._req("POST", "/purge", {"apply": "--apply" in rest}))
         elif cmd == "feed":
             cmd_feed(rest)
         elif cmd == "pipeline":

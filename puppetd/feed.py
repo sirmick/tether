@@ -171,6 +171,11 @@ class Feed:
             "site": {k: rule.get(k) for k in CLIENT_RULE_KEYS} if rule else None,
         }
 
+    def scopes(self) -> list[dict]:
+        """What the browser may send for: {host, path} per rule (path = pathPrefix or "/")."""
+        return [{"host": r["hostSuffix"], "path": r.get("pathPrefix") or "/"}
+                for r in self.rules().get("sites") or [] if r.get("hostSuffix")]
+
     def host_suffixes(self) -> list[str]:
         return [r["hostSuffix"] for r in self.rules().get("sites") or [] if r.get("hostSuffix")]
 

@@ -17,7 +17,13 @@
 // so it falls back to plain fetch + permissive CORS from the daemon. The script
 // picks automatically via `typeof GM_xmlhttpRequest`.
 //
-// Config arrives as window.__PUPPET_CFG = { daemon, secret, scope?, pollTimeout? }.
+// Config arrives as window.__PUPPET_CFG = { daemon, secret, scope?, pollTimeout?, allow? }
+// where allow = { globs: [control match patterns], feeds: [{host, path}] }.
+//
+// Scope is fail-closed. `allow` ({globs, hosts}) is the allowlist this script was built with;
+// every request is checked against it (and against the pause switch) in send(), so a page that
+// isn't on the list — a stale install with a wider @match, an SPA wandering off-site — never
+// produces a single request. No `allow` at all means the dev harness, which allows everything.
 
 function __puppetStart(cfg) {
   'use strict';
@@ -30,6 +36,34 @@ function __puppetStart(cfg) {
     console.log('[tether] subframe ignored:', location.href);
     return;
   }
+
+  // ---- scope: the allowlist, checked before anything leaves the page ----------
+  function globToRe(g) {
+    // A userscript match pattern: scheme://host/path; *.host also matches host itself.
+    const m = /^(\*|https?|file):\/\/([^/]*)(\/.*)$/.exec(g);
+    if (!m) return null;
+    const lit = (x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+    const host = m[2] === '*' ? '[^/]*'
+      : m[2].startsWith('*.') ? `(?:[^/]*\\.)?${lit(m[2].slice(2))}` : lit(m[2]);
+    return new RegExp(`^${m[1] === '*' ? 'https?' : m[1]}://${host}${lit(m[3])}$`);
+  }
+  const ALLOW = cfg.allow || null;
+  const allowRes = ALLOW ? (ALLOW.globs || []).map(globToRe).filter(Boolean) : [];
+  function allowed(href) {
+    if (!ALLOW) return true;
+    let u;
+    try { u = new URL(href); } catch (e) { return false; }
+    const h = u.hostname;
+    return allowRes.some((re) => re.test(href)) ||
+      (ALLOW.feeds || []).some((f) => (h === f.host || h.endsWith('.' + f.host)) &&
+        u.pathname.startsWith(f.path || '/'));
+  }
+  if (!allowed(location.href)) return;   // not ours: no listeners, no requests, nothing
+
+  // ---- the browser-local kill switch (Violentmonkey menu) -----------------------
+  const PAUSE_KEY = 'tether_paused';
+  let memPaused = false;
+  const isPaused = () => (typeof GM_getValue === 'function' ? !!GM_getValue(PAUSE_KEY, false) : memPaused);
 
   const DAEMON = cfg.daemon.replace(/\/+$/, '');
   const SECRET = cfg.secret;
@@ -60,8 +94,11 @@ function __puppetStart(cfg) {
   console.log('[tether] transport:', useGM ? 'GM_xmlhttpRequest' : 'fetch', '| version', VER, '| tab', TABID);
 
   // ---- transport shim (the ~5 lines that differ dev vs prod) ----------------
-  // Resolves to {status, body}; rejects only on network failure.
+  // Resolves to {status, body}; rejects on network failure — or without touching the network
+  // when this browser is paused or the page has left the allowlist.
   function send(method, path, body, timeout) {
+    if (isPaused()) return Promise.reject(new Error('paused in this browser'));
+    if (!allowed(location.href)) return Promise.reject(new Error('page not on the allowlist'));
     const url = DAEMON + path;
     const headers = {
       'X-Puppet-Secret': SECRET,
@@ -370,9 +407,30 @@ function __puppetStart(cfg) {
     armFeed();
   }
 
+  // Pause/resume from the Violentmonkey menu. Takes effect in every tab at once: send()
+  // reads the flag on each request, so a paused browser goes silent immediately.
+  let pauseMenuId = null;
+  function pauseMenu() {
+    if (typeof GM_registerMenuCommand !== 'function') return;
+    const label = isPaused() ? '▶ Resume tether (this browser)' : '⏸ Pause tether (this browser)';
+    const toggle = () => {
+      const next = !isPaused();
+      if (typeof GM_setValue === 'function') GM_setValue(PAUSE_KEY, next); else memPaused = next;
+      pauseMenu();
+      notify(next ? 'paused — nothing is sent from this browser' : 'resumed');
+    };
+    try {
+      pauseMenuId = GM_registerMenuCommand(label, toggle, pauseMenuId ? { id: pauseMenuId } : undefined);
+    } catch (e) {
+      GM_registerMenuCommand(label, toggle);
+    }
+  }
+  pauseMenu();
+
   (async function boot() {
     // The daemon may be down when the page loads; keep trying, loudly once.
     for (let warned = false; ; ) {
+      if (isPaused()) { await sleep(2000); continue; }   // quietly wait for a resume
       try { await refreshConf(); break; } catch (e) {
         if (!warned) { console.error('[tether] daemon UNREACHABLE:', e && (e.message || e)); warned = true; }
         await sleep(3000);

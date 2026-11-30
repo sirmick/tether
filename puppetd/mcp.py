@@ -51,6 +51,8 @@ The human in the loop
   so plainly; do not try to solve or bypass it. Resume when they tell you.
 - Don't submit purchases, messages, posts or anything irreversible unless asked to.
 - Pace yourself like a person would. Hammering a site gets the human's account blocked.
+- If tether is paused (status says so), the human switched it off on purpose. Don't try to work
+  around it; say so and wait to be told to resume.
 
 The feed
 - Pages matching feed rules are saved as raw HTML as the human browses (no automation).
@@ -232,9 +234,10 @@ class Tools:
 
     # -- browser
     def browser_status(self):
+        from . import config as _cfg
         st = self.store.status()
         return {k: st.get(k) for k in ("connected", "url", "active_tab", "pinned", "tab_detail", "hint")
-                if st.get(k) is not None} | {"clients": self.store.clients()}
+                if st.get(k) is not None} | {"clients": self.store.clients(), "paused": _cfg.paused()}
 
     def browser_navigate(self, url, wait_for=None, timeout=30):
         r = self.store.navigate(url, float(timeout), by=self.by)

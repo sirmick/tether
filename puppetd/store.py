@@ -124,6 +124,41 @@ class Store:
                     return dict(e)
             return None
 
+    def purge(self, keep, apply: bool = False) -> dict:
+        """Forget everything recorded from pages that are no longer in scope.
+
+        keep(url) -> bool says whether a URL is still allowed. History captures (and their
+        HTML files), events that carry a URL, and client records are dropped when it is not.
+        Without apply, only reports what would go.
+        """
+        from urllib.parse import urlsplit
+
+        def host(u):
+            try:
+                return urlsplit(u).hostname or "?"
+            except ValueError:
+                return "?"
+
+        with self._cond:
+            hist = [e for e in self._history if e.get("url") and not keep(e["url"])]
+            clients = [t for t, c in self._clients.items() if c.get("url") and not keep(c["url"])]
+            drop_ev = lambda e: bool(e.get("url")) and not keep(e["url"])  # noqa: E731
+            n_events = self.events.purge(drop_ev, apply=apply)
+            hosts = sorted({host(e["url"]) for e in hist}
+                           | {host(self._clients[t]["url"]) for t in clients})
+            if apply:
+                for e in hist:
+                    Path(e["file"]).unlink(missing_ok=True)
+                gone = {e["id"] for e in hist}
+                self._history = [e for e in self._history if e["id"] not in gone]
+                self._save_index()
+                for t in clients:
+                    del self._clients[t]
+                if self._status.get("url") and not keep(self._status["url"]):
+                    self._status = {}
+        return {"applied": apply, "history": len(hist), "events": n_events,
+                "clients": len(clients), "hosts": hosts}
+
     # ------------------------------------------------------------- tab tracking
     def _note_tab(self, tabid, visible, url, now):
         t = self._tabs.get(tabid)

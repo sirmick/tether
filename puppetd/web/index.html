@@ -65,7 +65,26 @@
   <span class="mut" id="daemon"></span>
   <span id="conn" class="pill">…</span>
   <span id="stale"></span>
+  <span style="flex:1"></span>
+  <button class="btn" id="pause">Pause all</button>
 </header>
+
+<section id="pausedBanner" hidden style="border-color:var(--warn)">
+  <b class="warn">Paused.</b> Nothing is driven, captured or logged — tabs stay idle until you resume.
+  Each browser can also pause itself from the Violentmonkey menu (⏸ Pause tether).
+</section>
+
+<section id="wideBanner" hidden style="border-color:var(--bad)">
+  <b class="bad">Control is enabled on every site</b> (<code>*://*/*</code> in <code>match</code>). The
+  script runs in every tab and any page can be driven. List only the sites you mean in
+  <code>"match"</code> in the config, then update the script below.
+</section>
+
+<section id="purgeBox" hidden>
+  <div class="head"><h2>Recorded from pages no longer in scope</h2><span class="sp"></span>
+    <button class="btn" id="purgeGo">Purge</button></div>
+  <span id="purgeInfo"></span>
+</section>
 
 <section>
   <div class="head"><h2>Clients</h2><span class="mut" id="routing"></span><span class="sp"></span>
@@ -95,7 +114,7 @@
   <section>
     <div class="head"><h2>Log</h2><span class="sp"></span>
       <div class="chips" id="filters"></div>
-      <button class="chip" id="pause">pause</button></div>
+      <button class="chip" id="logpause">pause</button></div>
     <div id="log"></div>
   </section>
 </div>
@@ -195,11 +214,30 @@
   $('copy').onclick = () => navigator.clipboard.writeText(BOOT.install)
     .then(() => { $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy install URL', 1500); });
 
+  // ------------------------------------------------------- kill switch / purge
+  $('pause').onclick = () => post('/pause', { on: !(ST && ST.paused) }).then(tick);
+  async function checkPurge() {
+    try {
+      const r = await post('/purge', {});
+      const n = r.history + r.events + r.clients;
+      $('purgeBox').hidden = !n;
+      if (n) $('purgeInfo').innerHTML = `${r.history} page captures, ${r.events} log entries, ${r.clients} clients
+        from <code>${r.hosts.map(esc).join('</code>, <code>') || 'unknown hosts'}</code> — recorded under an
+        earlier, wider scope. Purge deletes them (files included).`;
+    } catch (e) {}
+  }
+  $('purgeGo').onclick = () => confirm('Delete everything recorded from pages outside the current scope?')
+    && post('/purge', { apply: true }).then(() => { checkPurge(); tick(); });
+
   // ---------------------------------------------------------------- status
   let ST = null;
 
   function renderStatus(st) {
     ST = st;
+    $('pause').textContent = st.paused ? 'Resume' : 'Pause all';
+    $('pause').className = st.paused ? 'btn' : 'btn sec';
+    $('pausedBanner').hidden = !st.paused;
+    $('wideBanner').hidden = !st.control_everywhere;
     const cur = st.script.version;
     $('ver').textContent = cur;
     const live = (st.clients || []).filter((c) => !c.gone);
@@ -314,12 +352,12 @@
     [...$('filters').children].forEach((c) => c.classList.toggle('on', c === b));
     drawLog();
   };
-  $('pause').onclick = () => { paused = !paused; $('pause').classList.toggle('on', paused); if (!paused) drawLog(); };
+  $('logpause').onclick = () => { paused = !paused; $('logpause').classList.toggle('on', paused); if (!paused) drawLog(); };
 
   const short = (u) => { try { const x = new URL(u); return x.host + x.pathname + (x.search.length > 1 ? x.search.slice(0, 40) : ''); } catch (e) { return u || ''; } };
   const TONE = { 'client.connect': 'ok', 'session.handoff': 'info', 'navigate': 'info', 'client.gone': 'mut', 'cmd.done': 'ok', 'cmd.timeout': 'bad',
                  'cmd.late': 'warn', 'cmd.requeued': 'warn', 'auth.fail': 'bad', 'feed.saved': 'ok',
-                 'feed.no-rule': 'warn', 'pipeline.done': 'ok', 'pipeline.failed': 'bad', 'pipeline.retry': 'warn', 'pipeline.replay': 'info', 'feed.error': 'bad', 'pin.stale': 'warn', 'daemon.start': 'info' };
+                 'feed.no-rule': 'warn', 'pipeline.done': 'ok', 'pipeline.failed': 'bad', 'pipeline.retry': 'warn', 'pipeline.replay': 'info', 'feed.error': 'bad', 'pin.stale': 'warn', 'pause': 'warn', 'resume': 'ok', 'daemon.start': 'info' };
 
   function describe(e) {
     const tab = e.tab ? `<code>${esc(e.tab)}</code> ` : '';
@@ -349,6 +387,8 @@
       case 'pipeline.retry': case 'pipeline.failed': return `${esc(e.stage)} · <span class="bad">${esc(e.error)}</span>`;
       case 'pipeline.replay': return `${esc(e.stage)} · reset ${e.n}${e.downstream ? ` (+${e.downstream} downstream)` : ''}`;
       case 'pipeline.stages': return esc(e.stages);
+      case 'pause': return `<b>everything paused</b> <span class="mut">by ${esc(e.by || 'api')}</span>`;
+      case 'resume': return `resumed <span class="mut">by ${esc(e.by || 'api')}</span>`;
       case 'daemon.start': return `listening on ${esc(e.host)}:${e.port}`;
       default: return esc(JSON.stringify(e));
     }
@@ -386,7 +426,7 @@
       $('conn').textContent = 'daemon unreachable'; $('conn').className = 'pill bad';
     }
   }
-  tick(); pollLog(); drawLog();
+  tick(); pollLog(); drawLog(); checkPurge(); setInterval(checkPurge, 15000);
   setInterval(tick, 2500); setInterval(pollLog, 1500);
 </script>
 </html>
