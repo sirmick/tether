@@ -95,6 +95,116 @@ def test_status_disconnected_initially():
     assert client.status()["connected"] is False
 
 
+def _http(method, path, body=None, secret=None, url=None):
+    """Raw request to the test daemon -> (status, parsed body or text)."""
+    import json
+    import urllib.error
+    import urllib.request
+    from puppetd import config
+
+    cfg = config.load()
+    req = urllib.request.Request(f"http://127.0.0.1:{cfg['port']}{path}", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    if secret:
+        req.add_header("X-Puppet-Secret", secret)
+    if url:
+        req.add_header("X-Puppet-Url", url)
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    try:
+        return status, json.loads(raw) if raw else None
+    except ValueError:
+        return status, raw.decode()
+
+
+def _set_rules(rules):
+    import json
+    from puppetd import config
+
+    _, rules_path = config.feed_paths(config.load())
+    rules_path.parent.mkdir(parents=True, exist_ok=True)
+    rules_path.write_text(json.dumps(rules))
+
+
+FB_RULES = {"minRecaptureSec": 900, "sites": [
+    {"name": "fb", "hostSuffix": "facebook.com", "pathPrefix": "/marketplace/",
+     "terms": ["porsche"], "auto": True, "minChars": 0}]}
+
+
+def test_every_route_needs_the_secret():
+    _start()
+    for method, path in [("GET", "/status"), ("GET", "/config"), ("GET", "/poll"),
+                         ("GET", "/feed/index"), ("POST", "/feed"), ("POST", "/js"),
+                         ("GET", "/tether.user.js"), ("GET", "/")]:
+        st, _ = _http(method, path, {} if method == "POST" else None, secret="wrong")
+        assert st == 401, (method, path, st)
+
+
+def test_install_is_gated_and_covers_feed_hosts():
+    _start()
+    from urllib.parse import quote
+
+    from puppetd import config
+
+    _set_rules(FB_RULES)
+    secret = config.load()["secret"]
+    st, _ = _http("GET", "/tether.user.js")
+    assert st == 401, st
+    st, js = _http("GET", f"/tether.user.js?k={quote(secret)}")
+    assert st == 200 and secret in js, st
+    assert "// @match        *://*.facebook.com/*" in js, js[:800]
+    assert f"@updateURL    http://127.0.0.1:{config.load()['port']}/tether.user.js?k=" in js
+
+
+def test_feed_save_dedupe_and_recapture():
+    _start()
+    from puppetd import client, config
+
+    _set_rules(FB_RULES)
+    secret = config.load()["secret"]
+    page = {"url": "https://www.facebook.com/marketplace/item/1", "title": "t",
+            "matched": ["porsche"], "trigger": "auto", "textHash": "h1",
+            "html": "<html><body>porsche</body></html>"}
+
+    st, r = _http("POST", "/feed", page, secret)
+    assert st == 200 and r["status"] == "saved", r
+    feed_dir, _ = config.feed_paths(config.load())
+    assert (feed_dir / r["file"]).exists(), r
+    assert _http("POST", "/feed", page, secret)[1]["status"] == "duplicate"
+    assert _http("POST", "/feed", {**page, "textHash": "h2"}, secret)[1]["status"] == "too-soon"
+    assert _http("POST", "/feed", {**page, "trigger": "manual"}, secret)[1]["status"] == "saved"
+    other = {**page, "url": "https://example.com/"}
+    assert _http("POST", "/feed", other, secret)[1]["status"] == "no-rule"
+    assert len(client.feed_recent()) == 2
+    assert client.status()["feed"]["captures"] == 2
+
+
+def test_control_only_on_match_globs():
+    store = _start()
+    from puppetd import config
+
+    cfg = config.load()
+    cfg["match"] = ["*://*.carfax.com/*"]
+    config.save(cfg)
+    _set_rules(FB_RULES)
+    secret = cfg["secret"]
+
+    st, c = _http("GET", "/config", secret=secret, url="https://www.facebook.com/marketplace/x")
+    assert st == 200 and c["control"] is False and c["feed"]["site"]["name"] == "fb", c
+    st, c = _http("GET", "/config", secret=secret, url="https://www.carfax.com/vdp")
+    assert c["control"] is True and c["feed"]["site"] is None, c
+    st, _ = _http("GET", "/poll", secret=secret, url="https://www.facebook.com/marketplace/x")
+    assert st == 403, st
+    st, _ = _http("POST", "/capture", {"url": "https://www.facebook.com/", "html": "x"},
+                  secret=secret, url="https://www.facebook.com/")
+    assert st == 403 and store.history_last() is None, st
+
+
 def _main():
     failures = 0
     for name, fn in list(globals().items()):

@@ -279,6 +279,13 @@ class Store:
                 # Wake at least every second to re-evaluate which tab is active.
                 self._cond.wait(min(remaining, 1.0))
 
+    def requeue(self, cmd: dict) -> None:
+        """Undo a poll() hand-off whose response never reached the browser."""
+        with self._cond:
+            if self._inflight.pop(cmd["id"], None) is not None:
+                self._queue.insert(0, cmd)
+                self._cond.notify_all()
+
     def put_result(self, cid: str, result: dict) -> None:
         """Userscript side: deliver a command's result, waking the blocked CLI."""
         with self._cond:

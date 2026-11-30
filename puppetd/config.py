@@ -4,15 +4,21 @@ Everything lives under ``$PUPPET_HOME`` (default ``~/.puppet``) because puppet i
 general-purpose tool, not tied to any one project:
 
     ~/.puppet/
-      config.json        # {host, port, secret}
+      config.json        # {host, port, secret, match, advertise?, feed?}
       history/
         index.json       # capture timeline
         cap-NNNN.html    # captured page HTML
       out/               # large `puppet js` results written to file
+      feed/              # the raw page feed (see feed.py); relocatable via config
+      feed.json          # feed rules; relocatable via config
+
+One secret authenticates everything: the CLI, the control channel and the feed.
 """
 
 from __future__ import annotations
 
+import fnmatch
+import hmac
 import json
 import os
 import secrets
@@ -62,3 +68,35 @@ def require() -> dict:
             "puppet not initialized — run `puppet init` (or `puppet daemon`) first."
         )
     return cfg
+
+
+def feed_paths(cfg: dict) -> tuple[Path, Path]:
+    """Where the feed stores captures and reads its rules.
+
+    Both default under the puppet home; a project can point them into its own
+    tree (``"feed": {"dir": ".../_cache/captures", "rules": ".../capture_config.json"}``)
+    so its offline parser reads captures where it always has.
+    """
+    f = cfg.get("feed") or {}
+    d = Path(os.path.expanduser(f.get("dir") or str(root() / "feed")))
+    r = Path(os.path.expanduser(f.get("rules") or str(root() / "feed.json")))
+    return d, r
+
+
+def control_globs(cfg: dict) -> list[str]:
+    m = cfg.get("match", "*://*/*")
+    return [m] if isinstance(m, str) else list(m or [])
+
+
+def control_scoped(cfg: dict, url: str | None) -> bool:
+    """Whether the control channel (remote JS eval) is enabled on this URL.
+
+    Only the ``match`` globs get it. Feed-only sites still run the script, but just
+    to ship pages — they are never driven.
+    """
+    return bool(url) and any(fnmatch.fnmatch(url, g) for g in control_globs(cfg))
+
+
+def secret_ok(cfg: dict, got: str | None) -> bool:
+    want = cfg.get("secret") or ""
+    return bool(want) and got is not None and hmac.compare_digest(got.encode(), want.encode())

@@ -5,13 +5,24 @@ A browser userscript bridge to a backend, doing two jobs:
 1. **Control** (`puppetd/`, `userscript/core.js`, `bin/puppet`) — automate a real,
    human-logged-in browser session from a CLI/UI. Documented below and in
    [PUPPET.md](./PUPPET.md).
-2. **Feed** (`capture/`) — passively ship the raw HTML/content of pages you browse
-   to a collector, for offline fact/data extraction. See
-   [capture/README.md](./capture/README.md).
+2. **Feed** (`puppetd/feed.py`) — passively ship the raw HTML of pages you browse
+   to disk, for offline fact/data extraction. See [FEED.md](./FEED.md).
 
-They are currently two separate userscripts and two separate servers (puppet daemon
-on `:8787`, collector on `:8899`), brought together from `~/spaces/puppet` and
-`~/spaces/mid-life-crisis/bin` on buzz.
+Both run over **one userscript, one daemon, one secret**:
+
+```
+  puppet CLI  ──HTTP──▶  daemon (host)  ◀──HTTP──  userscript (browser tab)
+  (the AI/UI)            history + queue           control: evals JS, reports routes
+                         + feed store              feed:    ships settled pages
+  offline parser ◀── feed files
+```
+
+- The daemon decides per URL which channel is live (`GET /config`, re-asked on every SPA route
+  change). Control (remote JS eval) runs only on the `match` globs in `~/.puppet/config.json`;
+  feed rules can add sites that are captured but **never driven**.
+- `@match` in the generated script is the union of both, so a new feed domain needs no hand edits.
+- Every request carries `X-Puppet-Secret`. The install URL carries it as `?k=` — the script
+  embeds the secret, so it is never served without it. Get the URL from `puppet install`.
 
 ## Control: puppet
 
@@ -25,14 +36,7 @@ The AI **is** the loop — it runs `puppet` commands turn by turn and reads the
 output, exactly like any other shell tool. See [PUPPET.md](./PUPPET.md) for the
 full design.
 
-## Architecture
-
-```
-  puppet CLI  ──HTTP──▶  daemon (host)  ◀──HTTP──  userscript (browser tab)
-  (the AI)               history + queue           captures pages, evals JS
-```
-
-- **Userscript** (`userscript/core.js`) — captures `outerHTML`+URL on every load
+- **Userscript** (`userscript/core.js`) — reports `outerHTML`+URL on every load
   and SPA route change; long-polls the daemon for JS to `eval`.
 - **Daemon** (`puppetd/`, stdlib-only) — holds the capture timeline and command
   queue; bridges blocking CLI calls to the polling userscript.
@@ -44,8 +48,8 @@ full design.
 # 1. start the daemon (generates ~/.puppet/config.json with a shared secret)
 ./bin/puppet daemon                       # or: pip install -e . && puppet daemon
 
-# 2. install the userscript in Firefox (Violentmonkey/Tampermonkey)
-./bin/puppet userscript > puppet.user.js  # secret is baked in; open it in the GM dashboard
+# 2. install the userscript in Firefox (Violentmonkey/Tampermonkey): open the URL from
+./bin/puppet install                      # http://<host>:8787/tether.user.js?k=<secret>
 
 # 3. open the target site in that Firefox, then drive it:
 ./bin/puppet status
@@ -62,7 +66,8 @@ full design.
 | `puppet history last \| list \| get <id>` | the capture timeline (big HTML → file) |
 | `puppet click/goto/fill/wait` | sugar over `js` |
 | `puppet status` | is a tab connected, what URL |
-| `puppet daemon \| init \| userscript` | lifecycle |
+| `puppet feed [N]` | latest feed captures (see [FEED.md](./FEED.md)) |
+| `puppet daemon \| init \| install \| userscript` | lifecycle |
 
 **Locked semantics:** reads return through `js`; navigations are observed through
 the *next capture* (a click that navigates destroys the userscript mid-call, so
@@ -72,9 +77,10 @@ times out with a clear error — it never hangs. Big payloads → file path.
 ## Security
 
 The daemon runs arbitrary JS in a logged-in browser, so: it binds to one
-interface (default `127.0.0.1`), requires the `X-Puppet-Secret` header on every
-request, and the userscript is domain-scoped via `@match`. Captured HTML carries
-session PII — it stays under `~/.puppet/`. For a LAN browser, set `host` in
+interface (default `127.0.0.1`), requires the secret on every request (header, or
+`?k=` on the install routes), compares it in constant time, and only enables eval on
+the `match` globs — feed-only sites are never driven. Captured HTML carries
+session PII — it stays under `~/.puppet/` (or wherever `feed.dir` points). For a LAN browser, set `host` in
 `~/.puppet/config.json` to the daemon's LAN IP (never the public interface).
 
 ## Development

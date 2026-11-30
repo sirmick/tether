@@ -44,6 +44,14 @@ def run() -> bool:
     cfg = config.ensure()
     cfg["host"], cfg["port"] = "127.0.0.1", free_port()
     config.save(cfg)
+    # One feed rule: only the SPA's /page2 route, so the check below also proves
+    # the rule is re-resolved on a pushState route change.
+    _, rules_path = config.feed_paths(cfg)
+    rules_path.write_text(json.dumps({
+        "settleMs": 300, "maxSettleMs": 2000, "pollMs": 200, "notify": "none",
+        "sites": [{"name": "fixture", "hostSuffix": "127.0.0.1", "pathPrefix": "/page2",
+                   "terms": ["page2"], "auto": True, "minChars": 0}],
+    }))
 
     store = Store(config.root())
     threading.Thread(
@@ -103,6 +111,11 @@ def run() -> bool:
         time.sleep(1.2)
         last2 = client.history_last()
         check("history tracks a pushState route change", last2 and "/page2" in (last2.get("url") or ""), last2)
+
+        time.sleep(1.0)  # settle (300ms) + save
+        fed = client.feed_recent()
+        check("feed captured the matching route, and only it",
+              len(fed) == 1 and fed[0]["url"].endswith("/page2") and fed[0]["site"] == "fixture", fed)
 
         client.js("document.getElementById('load').click(); return true;")
         r2 = client.js("return await waitFor('#async-result').then(function(e){return e.textContent;})")

@@ -80,9 +80,10 @@ which may be on different machines.
 ## Key technical gotchas
 
 - **SPA capture triggers.** Capturing only on `window.load` misses client-side route changes
-  (React/SPA sites like CARFAX). Hook `pushState`/`replaceState`/`popstate` **plus** a debounced
-  `MutationObserver` settle, or `history last` goes stale exactly while navigating in-app. This is
-  the most likely thing to bite.
+  (React/SPA sites like CARFAX). Poll `location.href` **plus** a debounced `MutationObserver`
+  settle, or `history last` goes stale exactly while navigating in-app. This is the most likely
+  thing to bite. (Originally this hooked `pushState`/`replaceState`; that is observable from the
+  page — `pushState.toString()` stops reporting `[native code]` — so it now polls, like the feed.)
 - **Async content.** Content lands after navigation on SPAs, so `puppet js` must support
   `return await waitFor("[selector]")` with a timeout.
 - **The big payoff of `puppet js`:** it runs in the page's origin with the human's cookies and a

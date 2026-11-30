@@ -1,4 +1,4 @@
-# capture — passive page feed (`collector.py` + `passive-capture.user.js`)
+# The feed — raw page capture for offline extraction
 
 A capture path with **no automation at all**: you browse normally, and any page that matches a
 site rule *and* contains your terms is saved to disk. Nothing navigates, clicks, logs in or
@@ -16,38 +16,36 @@ and re-parse as often as the parser improves. Improving extraction must never me
 
 It also means **the script almost never needs reinstalling**, which matters because a reinstall is
 a trip to another machine. Terms, match mode, auto-vs-manual, thresholds and how it notifies all
-live in `_cache/capture_config.json`, served at `/config` and re-read on every page load. Edit
-that file, reload the tab, done. The *only* change that still requires a reinstall is adding a
-`@match` line for a brand-new domain — that is static userscript metadata, ungeneratable at
-runtime.
+live in the feed rules file, re-read by the daemon on every page load and route change. Edit it,
+reload the tab, done. A rule for a **brand-new domain** also needs a new `@match` line; the daemon
+adds it to the generated script automatically, so Violentmonkey picks it up on its next update
+check (or force-update the script).
+
+The feed shares the control channel's userscript, daemon and secret — see the main
+[README](./README.md). Matching is **server-side**: the script reports its URL to `GET /config`
+and is told which rule (if any) applies, so there is one implementation of the rules, not two.
 
 ### Setup
 
-1. **Run the collector** (leave it up while you browse):
+1. Point the feed where your parser reads (optional — defaults are `~/.puppet/feed/` and
+   `~/.puppet/feed.json`), in `~/.puppet/config.json`:
 
-       GROVE_CACHE=_cache python3 bin/collector.py --notify
+       "feed": {"dir": "~/spaces/mid-life-crisis/_cache/captures",
+                "rules": "~/spaces/mid-life-crisis/_cache/capture_config.json",
+                "desktopNotify": false}
 
-   Loopback by default. If the browser is on another machine, bind the interface it can reach —
-   `--host 192.168.2.102` — rather than `0.0.0.0`, which would expose a file-writing service on
-   every interface this box has.
+2. Run the daemon (`puppet daemon`, add `--notify` for a desktop notification per capture) and
+   install the script from the URL it prints (`puppet install` prints it again).
 
-2. **Install by URL**, the way puppet serves its script:
-
-       http://<host>:8899/passive-capture.user.js
-
-   `http://<host>:8899/` is an install page with a button. **The script is generated per request**:
-   `COLLECTOR`, `@connect` and `@downloadURL` are bound to the host you fetched it from, so
-   installing from a LAN address just works with no hand-editing. (The `Host` header is validated
-   against a charset allowlist before substitution, so it cannot inject into the script.)
-
-3. Browse. You get a desktop notification per capture — `saved · porsche, 911`.
+3. Browse. You get a notification per capture — `saved · porsche, 911`. `puppet feed` lists the
+   latest captures.
 
 ### What gets stored
 
-    _cache/captures/index.jsonl              append-only manifest, one line per capture
-    _cache/captures/<site>/<ts>-<slug>-<sha6>.html.gz   the page, gzipped (~10-250x)
-    _cache/captures/<site>/<ts>-<slug>-<sha6>.json      url, title, matched terms, hashes, sizes
-    _cache/captures/<site>/seen.json         dedupe ledger
+    <feed dir>/index.jsonl                   append-only manifest, one line per capture
+    <feed dir>/<site>/<ts>-<slug>-<sha6>.html.gz   the page, gzipped (~10-250x)
+    <feed dir>/<site>/<ts>-<slug>-<sha6>.json      url, title, matched terms, hashes, sizes
+    <feed dir>/<site>/seen.json         dedupe ledger
 
 Names come from the **URL**, not the title: an SPA's title is often useless (every Facebook page
 is `(1) Facebook`), which produced a directory of identically-named files. The `sha6` suffix
@@ -57,11 +55,11 @@ silently clobbered the earlier capture.
 **Dedupe is on visible text, not bytes.** A key of `path?query | hash(body.innerText)` is used by
 both ends. Hashing the markup does not work: an SPA rewrites tokens and timestamps on every
 render, so two captures of the identical listing set differ in bytes while the human saw no
-change. `_cache/captures/` is gitignored — raw page dumps stay local.
+change. Keep the feed dir out of git — raw page dumps carry session PII.
 
 ### Configuring
 
-`_cache/capture_config.json`, created with defaults on first run:
+The rules file, created with an empty `sites` list on first run:
 
     {
       "settleMs": 1500, "maxSettleMs": 15000, "pollMs": 500,
@@ -79,7 +77,9 @@ change. `_cache/captures/` is gitignored — raw page dumps stay local.
     }
 
 Rules are **data, not code** — a config endpoint that shipped functions would be a remote-code
-channel into every page the script runs on, so matching is declarative and evaluated in the script.
+channel into every page the script runs on, so matching is declarative and evaluated by the daemon. `minRecaptureSec` (default 900) and
+`recaptureRules` (`[{"urlRegex": "/item/", "minRecaptureSec": 600}]`) rate-limit re-saving one
+URL whose visible text keeps shifting (relative timestamps, notification counts).
 
 `auto: false` gives purely on-demand capture: **alt+shift+S**, or "Capture this page now" in the
 userscript menu. Manual capture ignores both the term filter and dedupe, so you can always force a
@@ -92,9 +92,9 @@ save.
 | `notification` *(default)* | `GM_notification`, from the extension | **none** |
 | `badge` | small fixed-position div | a DOM node page scripts can see |
 | `menu` | status as the userscript menu caption | **none** |
-| `none` | silent; the collector log is the record | **none** |
+| `none` | silent; the daemon log is the record | **none** |
 
-The collector can also signal from outside the browser entirely: `--notify` fires `notify-send`
+The daemon can also signal from outside the browser entirely: `puppet daemon --notify` fires `notify-send`
 per capture (best-effort; silently does nothing with no display).
 
 ### Notes
@@ -108,4 +108,4 @@ per capture (best-effort; silently does nothing with no display).
   mutating.
 - **Terms match `body.innerText`**, so they match what you can actually see rather than incidental
   markup.
-- The collector understands no site. It is a sink, and it stays that way.
+- The daemon understands no site's markup. For the feed it is a sink, and it stays that way.

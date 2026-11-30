@@ -69,3 +69,8 @@ def history_list():
 
 def history_get(cid: int):
     return _req("GET", f"/history/get?id={cid}")
+
+
+def feed_recent(n: int = 20):
+    r = _req("GET", f"/feed/recent?n={int(n)}")
+    return (r or {}).get("captures", [])

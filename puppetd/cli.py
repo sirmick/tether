@@ -16,14 +16,17 @@ from . import client, config
 # Results larger than this are written to a file instead of stdout.
 FILE_THRESHOLD = 50_000
 
-HELP = """puppet — drive a logged-in browser tab from the CLI
+HELP = """puppet — drive a logged-in browser tab from the CLI, and feed raw pages to disk
 
-  puppet daemon [--host H] [--port P]   start the daemon (run this first)
+  puppet daemon [--host H] [--port P] [--notify]
+                                        start the daemon (run this first); --notify
+                                        fires a desktop notification per feed capture
   puppet init                           create config + secret without serving
   puppet status                         is a tab connected? what URL?
   puppet pin [tabid|--release]          claim one tab for this session (see status
                                         -> tab_detail for ids). Recommended before a
                                         long run when several tabs are open.
+  puppet install                        print the URL to install the userscript from
   puppet userscript [--daemon URL]      print the .user.js to install in Firefox
 
   puppet js '<code>'                    eval JS in the active tab, return JSON
@@ -35,6 +38,8 @@ HELP = """puppet — drive a logged-in browser tab from the CLI
   puppet history last                   last capture (HTML written to a file)
   puppet history list                   recent captures
   puppet history get <id>               one capture by id
+
+  puppet feed [N]                       last N feed captures (default 20)
 
   --timeout S   override the js wait (default 30s)
 """
@@ -92,6 +97,15 @@ def _q(s: str) -> str:
 
 
 # ------------------------------------------------------------------- commands
+def _install_url(cfg) -> str:
+    from . import userscript
+
+    adv = cfg.get("advertise") or cfg["host"]
+    if adv in ("0.0.0.0", "", "::"):
+        adv = "127.0.0.1"
+    return userscript.install_url(f"http://{adv}:{cfg['port']}", cfg["secret"])
+
+
 def cmd_daemon(rest):
     from . import daemon
     from .store import Store
@@ -99,15 +113,19 @@ def cmd_daemon(rest):
     cfg = config.ensure()
     host, rest = _opt(rest, "--host", cfg["host"])
     port, rest = _opt(rest, "--port", cfg["port"])
+    notify = "--notify" in rest
     cfg["host"], cfg["port"] = host, int(port)
     config.save(cfg)
 
     store = Store(config.root())
+    feed = daemon.make_feed(cfg, desktop_notify=notify or None)
     print(f"puppet daemon on http://{host}:{cfg['port']}  (home: {config.root()})")
-    print(f"secret: {cfg['secret']}")
-    print("install the userscript with:  puppet userscript")
+    print(f"  control on: {', '.join(config.control_globs(cfg))}")
+    print(f"  feed:       {feed.root}  (rules: {feed.rules_path}, "
+          f"{len(feed.rules().get('sites') or [])} sites)")
+    print(f"  install:    {_install_url(cfg)}")
     try:
-        daemon.serve(host, cfg["port"], store, cfg["secret"])
+        daemon.serve(host, cfg["port"], store, cfg["secret"], feed)
     except KeyboardInterrupt:
         print("\nbye")
 
@@ -121,7 +139,7 @@ def cmd_init():
 
 
 def cmd_userscript(rest):
-    from . import userscript
+    from . import daemon, userscript
 
     cfg = config.require()
     adv = cfg.get("advertise") or cfg["host"]
@@ -130,7 +148,8 @@ def cmd_userscript(rest):
     if match != cfg.get("match"):
         cfg["match"] = match
         config.save(cfg)
-    print(userscript.build(daemon_url, cfg["secret"], match))
+    print(userscript.build(daemon_url, cfg["secret"], match,
+                           daemon.make_feed(cfg).host_suffixes()))
 
 
 def cmd_js(rest):
@@ -197,6 +216,13 @@ def cmd_history(rest):
         sys.exit(2)
 
 
+def cmd_feed(rest):
+    n = int(rest[0]) if rest else 20
+    for e in client.feed_recent(n):
+        print(f"{e.get('capturedAt', '')[:19]}  {e.get('site', ''):<16} "
+              f"{e.get('bytes', 0)/1000:>6.0f} KB  {e.get('url', '')}")
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if not argv or argv[0] in ("-h", "--help", "help"):
@@ -208,6 +234,10 @@ def main(argv=None):
             cmd_daemon(rest)
         elif cmd == "init":
             cmd_init()
+        elif cmd == "install":
+            print(_install_url(config.require()))
+        elif cmd == "feed":
+            cmd_feed(rest)
         elif cmd == "userscript":
             cmd_userscript(rest)
         elif cmd == "status":
