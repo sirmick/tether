@@ -26,7 +26,8 @@ HELP = """puppet — drive a logged-in browser tab from the CLI, and feed raw pa
   puppet pin [tabid|--release]          claim one tab for this session (see status
                                         -> tab_detail for ids). Recommended before a
                                         long run when several tabs are open.
-  puppet install                        print the URL to install the userscript from
+  puppet install                        print the userscript install URL (the status
+                                        page is the same URL at / instead)
   puppet userscript [--daemon URL]      print the .user.js to install in Firefox
 
   puppet js '<code>'                    eval JS in the active tab, return JSON
@@ -123,6 +124,7 @@ def cmd_daemon(rest):
     print(f"  control on: {', '.join(config.control_globs(cfg))}")
     print(f"  feed:       {feed.root}  (rules: {feed.rules_path}, "
           f"{len(feed.rules().get('sites') or [])} sites)")
+    print(f"  page:       {_install_url(cfg).replace('/tether.user.js?', '/?')}")
     print(f"  install:    {_install_url(cfg)}")
     try:
         daemon.serve(host, cfg["port"], store, cfg["secret"], feed)

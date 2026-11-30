@@ -205,6 +205,51 @@ def test_control_only_on_match_globs():
     assert st == 403 and store.history_last() is None, st
 
 
+def test_page_and_stable_version():
+    _start()
+    from urllib.parse import quote
+
+    from puppetd import config
+
+    secret = config.load()["secret"]
+    assert _http("GET", "/")[0] == 401
+    st, page = _http("GET", f"/?k={quote(secret)}")
+    assert st == 200 and "Install / update" in page and "/*BOOT*/null" not in page, st
+
+    ver = lambda js: next(l for l in js.splitlines() if l.startswith("// @version")).split()[-1]
+    v1 = ver(_http("GET", f"/tether.user.js?k={quote(secret)}")[1])
+    v2 = ver(_http("GET", f"/tether.user.js?k={quote(secret)}")[1])
+    assert v1 == v2, (v1, v2)
+    st, status = _http("GET", "/status", secret=secret)
+    assert status["script"]["version"] == v1, status["script"]
+
+    _set_rules(FB_RULES)  # a new feed domain changes @match -> new version
+    import time
+    time.sleep(1.1)
+    v3 = ver(_http("GET", f"/tether.user.js?k={quote(secret)}")[1])
+    assert v3 != v1, (v1, v3)
+
+
+def test_clients_report_their_version():
+    _start()
+    import json
+    import urllib.request
+
+    from puppetd import client, config
+
+    _set_rules(FB_RULES)
+    cfg = config.load()
+    req = urllib.request.Request(f"http://127.0.0.1:{cfg['port']}/config")
+    for k, v in {"X-Puppet-Secret": cfg["secret"], "X-Puppet-Tab": "t1", "X-Puppet-Ver": "0.2.1",
+                 "X-Puppet-Url": "https://www.facebook.com/marketplace/"}.items():
+        req.add_header(k, v)
+    json.loads(urllib.request.urlopen(req, timeout=5).read())
+    cl = client.status()["clients"]
+    assert cl and cl[0]["tab"] == "t1" and cl[0]["ver"] == "0.2.1" and cl[0]["control"] is True, cl
+    # A feed-only tab must not become the routing target.
+    assert client.status()["active_tab"] is None
+
+
 def _main():
     failures = 0
     for name, fn in list(globals().items()):

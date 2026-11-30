@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tether</title>
+<style>
+  :root { --fg:#18181b; --mut:#71717a; --line:#e4e4e7; --bg:#fff; --card:#fafafa;
+          --ok:#15803d; --warn:#b45309; --bad:#b91c1c; --acc:#111; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg:#e4e4e7; --mut:#a1a1aa; --line:#3f3f46; --bg:#18181b; --card:#1f1f23;
+            --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; --acc:#e4e4e7; }
+  }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.55 system-ui, -apple-system, sans-serif; color: var(--fg); background: var(--bg);
+         max-width: 64rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+  h1 { font-size: 1.5rem; margin: 0; } h2 { font-size: 1.05rem; margin: 0 0 .6rem; }
+  header { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.2rem; }
+  .mut { color: var(--mut); } code { font: 12.5px ui-monospace, monospace; background: var(--card);
+         border: 1px solid var(--line); padding: .05em .35em; border-radius: 4px; overflow-wrap: anywhere; }
+  section { border: 1px solid var(--line); background: var(--card); border-radius: 8px;
+            padding: 1rem 1.1rem; margin-bottom: 1rem; }
+  .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+  .btn { display: inline-block; background: var(--acc); color: var(--bg); padding: .5em 1em;
+         border-radius: 6px; text-decoration: none; font-weight: 600; border: 0; cursor: pointer; font-size: 14px; }
+  .btn.sec { background: transparent; color: var(--fg); border: 1px solid var(--line); font-weight: 500; }
+  .pill { font-size: 12px; padding: .1em .55em; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--mut); }
+  td.url { max-width: 28rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ol li, ul li { margin-bottom: .35rem; } .empty { color: var(--mut); font-style: italic; }
+  details summary { cursor: pointer; font-weight: 600; }
+</style>
+
+<header>
+  <h1>tether</h1>
+  <span class="mut" id="daemon"></span>
+  <span id="conn" class="pill">…</span>
+</header>
+
+<section>
+  <h2>Userscript</h2>
+  <div class="row" style="margin-bottom:.6rem">
+    <a class="btn" id="install">Install / update</a>
+    <button class="btn sec" id="copy">Copy install URL</button>
+    <span>current version <code id="ver"></code></span>
+    <span id="stale"></span>
+  </div>
+  <p class="mut" style="margin:0">
+    Opening the link in Firefox with Violentmonkey shows an install (or update) dialog. Installed
+    scripts also re-check that URL on their own; to force it, open the Violentmonkey dashboard and
+    click <b>Check for updates</b>. The version only changes when the script does — new code, a new
+    control site, a new feed domain, or a new secret.
+  </p>
+</section>
+
+<section>
+  <h2>Tabs</h2>
+  <table>
+    <thead><tr><th>tab</th><th>page</th><th>channel</th><th>script</th><th>seen</th></tr></thead>
+    <tbody id="tabs"></tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Feed</h2>
+  <p style="margin-top:0">Captures go to <code id="fdir"></code>; rules are read from
+    <code id="frules"></code> on every page load (edit freely, no reinstall).</p>
+  <table style="margin-bottom:1rem">
+    <thead><tr><th>site</th><th>host</th><th>path</th><th>terms</th><th>mode</th></tr></thead>
+    <tbody id="sites"></tbody>
+  </table>
+  <table>
+    <thead><tr><th>captured</th><th>site</th><th>size</th><th>page</th></tr></thead>
+    <tbody id="recent"></tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Setup</h2>
+  <ol>
+    <li>Install <a href="https://violentmonkey.github.io/" target="_blank" rel="noopener">Violentmonkey</a>
+      in Firefox (on the machine you browse from).</li>
+    <li>If the old <code>puppet</code> or <code>Passive Page Capture</code> scripts are installed,
+      <b>delete them</b> in the Violentmonkey dashboard — this script replaces both, and running
+      them side by side handles every page twice.</li>
+    <li>Click <b>Install / update</b> above, then <b>Confirm installation</b>.</li>
+    <li>Open a site from the control list and foreground the tab once. It appears under
+      <b>Tabs</b> with channel <i>control</i>; <code>puppet status</code> shows it connected.</li>
+    <li>Browse a feed site; matching pages appear under <b>Feed</b> as they are saved.
+      <kbd>alt+shift+S</kbd> (or the Violentmonkey menu → <i>Capture this page now</i>) saves on demand.</li>
+  </ol>
+  <details>
+    <summary>Adding sites</summary>
+    <ul>
+      <li><b>Control</b> (can be driven): add a glob to <code>"match"</code> in
+        <code id="cfgpath"></code>, e.g. <code>*://*.example.com/*</code>.</li>
+      <li><b>Feed</b> (captured, never driven): add a rule to the feed rules file —
+        <code>{"name", "hostSuffix", "pathPrefix", "terms", "mode", "auto", "minChars"}</code>.</li>
+      <li>Either way the script version bumps if a new domain is involved; update it from here.
+        Rule edits within a known domain need only a tab reload.</li>
+    </ul>
+  </details>
+  <details>
+    <summary>Driving it</summary>
+    <ul>
+      <li><code>puppet status</code> — connected tabs and which one is active</li>
+      <li><code>puppet js 'return document.title'</code> — eval in the active tab, get JSON back</li>
+      <li><code>puppet goto URL</code>, <code>puppet click SEL</code>, <code>puppet wait SEL</code>,
+        then <code>puppet history last</code> to see where you landed</li>
+      <li><code>puppet pin</code> before a long run with several tabs open</li>
+      <li><code>puppet feed</code> — latest feed captures</li>
+    </ul>
+  </details>
+</section>
+
+<script>
+  const BOOT = /*BOOT*/null;
+  const K = new URLSearchParams(location.search).get('k') || '';
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const ago = (s) => s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`;
+  const api = (p) => fetch(p, { headers: { 'X-Puppet-Secret': K } }).then((r) => r.json());
+
+  $('daemon').textContent = BOOT.daemon;
+  $('install').href = BOOT.install;
+  $('cfgpath').textContent = BOOT.config;
+  $('copy').onclick = () => navigator.clipboard.writeText(BOOT.install)
+    .then(() => { $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy install URL', 1500); });
+
+  function render(st, recent) {
+    const cur = st.script.version;
+    $('ver').textContent = cur;
+    $('conn').textContent = st.connected ? 'tab connected' : 'no control tab';
+    $('conn').className = 'pill ' + (st.connected ? 'ok' : 'warn');
+
+    const clients = st.clients || [];
+    const stale = clients.filter((c) => c.ver !== cur && c.ver !== 'dev');
+    $('stale').innerHTML = stale.length
+      ? `<span class="pill bad">${stale.length} tab${stale.length > 1 ? 's' : ''} on an old version — update, then reload them</span>`
+      : (clients.length ? '<span class="pill ok">all tabs current</span>' : '');
+
+    $('tabs').innerHTML = clients.length ? clients.map((c) => {
+      const active = c.tab === st.active_tab ? ' <span class="pill ok">active</span>' : '';
+      const pinned = c.tab === st.pinned ? ' <span class="pill">pinned</span>' : '';
+      const ver = c.ver === cur || c.ver === 'dev' ? `<span class="ok">${esc(c.ver)}</span>`
+                                                   : `<span class="bad">${esc(c.ver)} (old)</span>`;
+      return `<tr><td><code>${esc(c.tab)}</code>${active}${pinned}</td>
+        <td class="url" title="${esc(c.url)}">${esc(c.url)}</td>
+        <td>${c.control ? 'control + feed' : 'feed only'}</td><td>${ver}</td><td>${ago(c.age)} ago</td></tr>`;
+    }).join('') : '<tr><td colspan=5 class="empty">No script has checked in recently. Install it, then open a matching site.</td></tr>';
+
+    $('fdir').textContent = st.feed.dir;
+    $('frules').textContent = st.feed.rules;
+    const sites = st.feed.sites || [];
+    $('sites').innerHTML = sites.length ? sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.hostSuffix)}</td>
+      <td>${esc(s.pathPrefix || '/')}</td><td>${esc((s.terms || []).join(', ') || '(any page)')}</td>
+      <td>${s.auto ? 'auto' : 'hotkey only'}</td></tr>`).join('')
+      : '<tr><td colspan=5 class="empty">No feed rules yet.</td></tr>';
+
+    $('recent').innerHTML = recent.length ? recent.slice().reverse().map((e) => `<tr>
+      <td>${esc((e.capturedAt || '').slice(0, 19).replace('T', ' '))}</td><td>${esc(e.site)}</td>
+      <td>${Math.round((e.bytes || 0) / 1000)} KB</td><td class="url" title="${esc(e.url)}">${esc(e.url)}</td></tr>`).join('')
+      : '<tr><td colspan=4 class="empty">Nothing captured yet.</td></tr>';
+  }
+
+  async function tick() {
+    try {
+      const [st, fr] = await Promise.all([api('/status'), api('/feed/recent?n=15')]);
+      render(st, fr.captures || []);
+    } catch (e) {
+      $('conn').textContent = 'daemon unreachable'; $('conn').className = 'pill bad';
+    }
+  }
+  tick(); setInterval(tick, 3000);
+</script>
+</html>

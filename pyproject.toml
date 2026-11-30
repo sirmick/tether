@@ -17,3 +17,6 @@ puppet = "puppetd.cli:main"
 
 [tool.setuptools]
 packages = ["puppetd"]
+
+[tool.setuptools.package-data]
+puppetd = ["web/*.html"]

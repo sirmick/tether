@@ -22,7 +22,8 @@ CLI side:
   GET  /feed/recent?n=N
 
 Install:
-  GET  /?k=SECRET                 install page
+  GET  /?k=SECRET                 status + install/update page (live: tabs, script
+                                  versions, feed rules, recent captures)
   GET  /tether.user.js?k=SECRET   the userscript, generated per request
 
 One secret authenticates everything: the ``X-Puppet-Secret`` header on every API
@@ -34,11 +35,11 @@ that is safe because the daemon binds to one interface and requires the secret.
 
 from __future__ import annotations
 
-import html as _html
 import json
 import os
 import re
 import sys
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -56,21 +57,7 @@ TRACE = bool(os.environ.get("PUPPET_TRACE"))
 MAX_BODY = 64 * 1024 * 1024
 HOST_OK = re.compile(r"^[A-Za-z0-9._\-]+(:[0-9]{1,5})?$")
 
-INSTALL_PAGE = """<!doctype html><meta charset=utf-8>
-<title>tether</title>
-<style>body{{font:15px/1.6 system-ui,sans-serif;max-width:38rem;margin:3rem auto;padding:0 1rem}}
-code{{background:#f4f4f5;padding:.15em .4em;border-radius:4px}}
-a.btn{{display:inline-block;background:#111;color:#fff;padding:.6em 1.1em;border-radius:6px;
-text-decoration:none;font-weight:600}}</style>
-<h1>tether</h1>
-<p>With Violentmonkey or Tampermonkey installed, click to install:</p>
-<p><a class=btn href="{script}">Install userscript</a></p>
-<p>Generated for <code>{daemon}</code>. It auto-updates from the same URL.</p>
-<p>Control on: <code>{control}</code><br>Feed rules: <code>{rules}</code> ({sites} sites,
-{n} captures in <code>{feed}</code>) — re-read on every page load, no reinstall.</p>
-<p>If you had the old <code>puppet</code> or <code>Passive Page Capture</code> scripts
-installed, remove them: this replaces both.</p>
-"""
+PAGE = Path(__file__).resolve().parent / "web" / "index.html"
 
 
 def make_handler(store: Store, secret: str, feed: Feed):
@@ -147,6 +134,17 @@ def make_handler(store: Store, secret: str, feed: Feed):
                 return f"http://{host}"
             return f"http://{c.get('host', '127.0.0.1')}:{c.get('port', 8787)}"
 
+        def _script(self, c) -> str:
+            return _us.build(self._daemon_url(c), secret, c.get("match", "*://*/*"),
+                             feed.host_suffixes(), state_path=store.root / "script.json")
+
+        def _note_client(self, c):
+            tab = self.headers.get("X-Puppet-Tab")
+            if tab:
+                url = self._tab_url()
+                store.note_client(tab, url, self.headers.get("X-Puppet-Ver"),
+                                  _cfg.control_scoped(c, url))
+
         def _trace(self):
             if not TRACE:
                 return
@@ -171,24 +169,20 @@ def make_handler(store: Store, secret: str, feed: Feed):
             if path in (_us.SCRIPT_PATH, "/", "/index.html"):
                 if not self._auth(qs):
                     return
-                daemon_url = self._daemon_url(c)
                 if path == _us.SCRIPT_PATH:
-                    body = _us.build(daemon_url, secret, c.get("match", "*://*/*"),
-                                     feed.host_suffixes())
-                    return self._raw(200, body.encode(), "text/javascript; charset=utf-8")
-                rules = feed.rules()
-                page = INSTALL_PAGE.format(
-                    script=_html.escape(_us.install_url(daemon_url, secret)),
-                    daemon=_html.escape(daemon_url),
-                    control=_html.escape(", ".join(_cfg.control_globs(c))),
-                    rules=_html.escape(str(feed.rules_path)),
-                    sites=len(rules.get("sites") or []),
-                    n=feed.count(),
-                    feed=_html.escape(str(feed.root)))
+                    return self._raw(200, self._script(c).encode(),
+                                     "text/javascript; charset=utf-8")
+                boot = {"daemon": self._daemon_url(c),
+                        "install": _us.install_url(self._daemon_url(c), secret),
+                        "config": str(_cfg.config_path())}
+                # `</` must not appear inside the inline <script>.
+                page = PAGE.read_text().replace(
+                    "/*BOOT*/null", json.dumps(boot).replace("</", "<\\/"), 1)
                 return self._raw(200, page.encode(), "text/html; charset=utf-8")
 
             if not self._auth():
                 return
+            self._note_client(c)
             if path == "/config":
                 url = self._tab_url()
                 self._send(200, {"control": _cfg.control_scoped(c, url),
@@ -219,7 +213,10 @@ def make_handler(store: Store, secret: str, feed: Feed):
                 # "navigated somewhere the userscript does not cover".
                 st = store.status(_cfg.control_globs(c) or None)
                 st["feed"] = {"dir": str(feed.root), "rules": str(feed.rules_path),
-                              "captures": feed.count()}
+                              "captures": feed.count(),
+                              "sites": feed.rules().get("sites") or []}
+                st["script"] = {"version": _us.version_of(self._script(c))}
+                st["clients"] = store.clients()
                 self._send(200, st)
             elif path == "/history/last":
                 self._send(200, store.history_last())
@@ -248,6 +245,7 @@ def make_handler(store: Store, secret: str, feed: Feed):
             if not self._auth():
                 return
             path = urlparse(self.path).path
+            self._note_client(_cfg.load())
             try:
                 body = self._read_json()
             except Exception as e:

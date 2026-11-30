@@ -51,6 +51,11 @@ class Store:
         self._status: dict = {}                # last known {url, tab, title}
         self._tabs: dict[str, dict] = {}       # tabid -> {visible_ts, last_seen, url, last_cmd}
         self._pinned: str | None = None        # tab explicitly claimed by a caller
+        # Every script instance that has talked to us, control or feed-only, with the
+        # script version it runs — for the status page. Not used for routing: feed-only
+        # tabs never poll, so letting them into _tabs would make them "active" and
+        # strand commands.
+        self._clients: dict[str, dict] = {}
 
     # ----------------------------------------------------------------- history
     def _load_index(self) -> list[dict]:
@@ -117,6 +122,25 @@ class Store:
             t["url"] = url
         if visible:
             t["visible_ts"] = now
+
+    def note_client(self, tabid, url, ver, control):
+        if not tabid:
+            return
+        with self._cond:
+            self._clients[tabid] = {"url": url, "ver": ver, "control": bool(control),
+                                    "last_seen": time.time()}
+            # Bounded: a long session sees a new id per page load.
+            if len(self._clients) > 200:
+                for tid in sorted(self._clients, key=lambda t: self._clients[t]["last_seen"])[:50]:
+                    del self._clients[tid]
+
+    def clients(self, window: float = 600.0) -> list[dict]:
+        with self._cond:
+            now = time.time()
+            return [{"tab": tid, **c, "age": round(now - c["last_seen"], 1)}
+                    for tid, c in sorted(self._clients.items(),
+                                         key=lambda kv: -kv[1]["last_seen"])
+                    if now - c["last_seen"] < window]
 
     def _active_tab(self, now):
         """The single tab that should receive commands.

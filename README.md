@@ -48,8 +48,9 @@ full design.
 # 1. start the daemon (generates ~/.puppet/config.json with a shared secret)
 ./bin/puppet daemon                       # or: pip install -e . && puppet daemon
 
-# 2. install the userscript in Firefox (Violentmonkey/Tampermonkey): open the URL from
-./bin/puppet install                      # http://<host>:8787/tether.user.js?k=<secret>
+# 2. open the status page the daemon prints (http://<host>:8787/?k=<secret>) in the Firefox
+#    you browse from: it has setup steps, an Install / update button, live tabs + script
+#    versions, feed rules and recent captures. (`puppet install` prints the script URL.)
 
 # 3. open the target site in that Firefox, then drive it:
 ./bin/puppet status
